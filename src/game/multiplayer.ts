@@ -10,6 +10,8 @@ export type NetMessage =
   | { type: 'SHOT'; input: ShotInput; byPlayer: 0 | 1 }
   | { type: 'PLACE_CUE'; x: number; z: number; byPlayer: 0 | 1 }
   | { type: 'FOUL_ACTION'; action: 'PLAY' | 'FREE_BALL' | 'REPLAY'; byPlayer: 0 | 1 }
+  | { type: 'CONCEDE'; byPlayer: 0 | 1 }
+  | { type: 'NEXT_FRAME'; frame: FrameState }
   | { type: 'SYNC_FRAME'; frame: FrameState }
   | { type: 'RERACK'; frame: FrameState }
   | { type: 'PING' }

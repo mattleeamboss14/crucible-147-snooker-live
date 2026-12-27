@@ -35,7 +35,7 @@ export interface ShotInput {
 
 export type GameMode = 'PRACTICE' | 'BOT' | 'LOCAL_1V1' | 'ONLINE_1V1';
 export type BotDifficulty = 'EASY' | 'MEDIUM' | 'HARD' | 'RONNIE' | 'SELBY';
-export type CameraMode = 'PLAYER' | 'OVERHEAD' | 'MASSE';
+export type CameraMode = 'PLAYER' | 'OVERHEAD' | 'MASSE' | 'FREE';
 export type TargetPhase = 'RED' | 'COLOR' | 'COLOR_CLEARANCE' | 'RESPOTTED_BLACK';
 
 export type MatchPhase =
@@ -71,6 +71,11 @@ export interface FrameState {
   botDifficulty: BotDifficulty;
   playerNames: [string, string];
   scores: [number, number];
+  framesWon: [number, number];
+  bestOf: number;
+  framesToWin: number;
+  frameNumber: number;
+  matchWinner: 0 | 1 | null;
   currentPlayer: 0 | 1;
   currentBreak: number;
   highestBreak: [number, number];

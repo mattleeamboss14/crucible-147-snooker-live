@@ -3,6 +3,8 @@ import {
   Camera,
   Check,
   Copy,
+  Eye,
+  Flag,
   Link2,
   Move,
   RotateCw,
@@ -39,12 +41,15 @@ import {
 import { applyCueStrike, clampToD, hasOverlap, predictShot, stepPhysics } from './game/physics';
 import {
   BOT_DISPLAY_NAMES,
+  concedeFrame,
   createNewFrame,
+  createNextFrameInMatch,
   getBallOnLabel,
   getLegalTargetColors,
   getPointsRemaining,
   isColorLegal,
   isPlayerSnookered,
+  normalizeBestOf,
   placeCueBallSafelyInD,
   resolveShot,
 } from './game/rules';
@@ -86,8 +91,23 @@ export function App() {
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [showOnlineModal, setShowOnlineModal] = useState(false);
   const [selectedBotDiff, setSelectedBotDiff] = useState<BotDifficulty>('EASY');
+  const [matchBestOf, setMatchBestOf] = useState<number>(3);
+  const [matchToWin, setMatchToWin] = useState<number>(2);
+  const [showConcedeConfirm, setShowConcedeConfirm] = useState(false);
   const prevPhaseRef = useRef(frame.phase);
   const prevPlayerRef = useRef(frame.currentPlayer);
+
+  const handleSetBestOf = (nextBestOf: number) => {
+    const clean = normalizeBestOf(nextBestOf);
+    setMatchBestOf(clean);
+    setMatchToWin(Math.floor(clean / 2) + 1);
+  };
+
+  const handleSetFramesToWin = (nextToWin: number) => {
+    const clean = Math.max(1, Math.min(18, Math.round(nextToWin)));
+    setMatchToWin(clean);
+    setMatchBestOf(clean * 2 - 1);
+  };
 
   // Online 1v1 (free WebRTC peer-to-peer room links)
   const [playerName, setPlayerName] = useState('Player');
@@ -292,21 +312,25 @@ export function App() {
     (msg: NetMessage) => {
       const curr = frameRef.current;
       if (msg.type === 'JOIN' && mpRef.current?.role === 'HOST') {
-        const fresh = createNewFrame('ONLINE_1V1', 'EASY', [
-          playerName.trim() || 'Host',
-          msg.name || 'Friend',
-        ]);
+        const fresh = createNewFrame(
+          'ONLINE_1V1',
+          'EASY',
+          [playerName.trim() || 'Host', msg.name || 'Friend'],
+          { bestOf: matchBestOf, framesToWin: matchToWin }
+        );
         ballsRef.current = fresh.balls.map((b) => ({ ...b }));
         simActiveRef.current = false;
         setShotInput(DEFAULT_SHOT);
         setShowOnlineModal(false);
+        setShowConcedeConfirm(false);
         setFrame(fresh);
         mpRef.current.send({ type: 'START', frame: fresh });
-      } else if (msg.type === 'START' || msg.type === 'RERACK') {
+      } else if (msg.type === 'START' || msg.type === 'RERACK' || msg.type === 'NEXT_FRAME') {
         ballsRef.current = msg.frame.balls.map((b) => ({ ...b }));
         simActiveRef.current = false;
         setShotInput(DEFAULT_SHOT);
         setShowOnlineModal(false);
+        setShowConcedeConfirm(false);
         setFrame(msg.frame);
       } else if (msg.type === 'SHOT') {
         setShotInput(msg.input);
@@ -315,6 +339,10 @@ export function App() {
         placeCueBallInternal(msg.x, msg.z, false);
       } else if (msg.type === 'FOUL_ACTION') {
         applyFoulActionInternal(msg.action);
+      } else if (msg.type === 'CONCEDE') {
+        setShowConcedeConfirm(false);
+        simActiveRef.current = false;
+        setFrame((prev) => concedeFrame(prev, msg.byPlayer));
       } else if (msg.type === 'SYNC_FRAME') {
         if (!simActiveRef.current) {
           ballsRef.current = msg.frame.balls.map((b) => ({ ...b }));
@@ -322,7 +350,7 @@ export function App() {
         }
       }
     },
-    [playerName, executeShotInternal, placeCueBallInternal, applyFoulActionInternal]
+    [playerName, matchBestOf, matchToWin, executeShotInternal, placeCueBallInternal, applyFoulActionInternal]
   );
 
   // Store latest message handler in ref so PeerJS instance never goes stale
@@ -406,10 +434,14 @@ export function App() {
       snookerAudio.unlock();
       if (mode === 'ONLINE_1V1') {
         if (mpRef.current?.role === 'HOST') {
-          const fresh = createNewFrame('ONLINE_1V1', 'EASY', frameRef.current.playerNames);
+          const fresh = createNewFrame('ONLINE_1V1', 'EASY', frameRef.current.playerNames, {
+            bestOf: matchBestOf,
+            framesToWin: matchToWin,
+          });
           ballsRef.current = fresh.balls.map((b) => ({ ...b }));
           simActiveRef.current = false;
           setShotInput(DEFAULT_SHOT);
+          setShowConcedeConfirm(false);
           setFrame(fresh);
           mpRef.current.send({ type: 'RERACK', frame: fresh });
         } else {
@@ -418,17 +450,48 @@ export function App() {
         return;
       }
       handleLeaveRoom();
-      const fresh = createNewFrame(mode, diff);
+      const fresh = createNewFrame(mode, diff, undefined, {
+        bestOf: matchBestOf,
+        framesToWin: matchToWin,
+      });
       ballsRef.current = fresh.balls.map((b) => ({ ...b }));
       simActiveRef.current = false;
       setHistory([]);
       setFreePlacement(false);
+      setShowConcedeConfirm(false);
       setShotInput(DEFAULT_SHOT);
       setShowOnlineModal(false);
       setFrame(fresh);
     },
-    [selectedBotDiff]
+    [selectedBotDiff, matchBestOf, matchToWin]
   );
+
+  const handleNextFrame = useCallback(() => {
+    snookerAudio.unlock();
+    const curr = frameRef.current;
+    const next = createNextFrameInMatch(curr);
+    ballsRef.current = next.balls.map((b) => ({ ...b }));
+    simActiveRef.current = false;
+    setShowConcedeConfirm(false);
+    setShotInput(DEFAULT_SHOT);
+    setFrame(next);
+    if (curr.mode === 'ONLINE_1V1' && mpRef.current?.role === 'HOST') {
+      mpRef.current.send({ type: 'NEXT_FRAME', frame: next });
+    }
+  }, []);
+
+  const handleConcedeFrame = useCallback(() => {
+    const curr = frameRef.current;
+    const concedingPlayer: 0 | 1 = curr.currentPlayer;
+    if (curr.mode === 'ONLINE_1V1') {
+      const localIdx: 0 | 1 = netRole === 'HOST' ? 0 : 1;
+      if (curr.currentPlayer !== localIdx) return;
+      mpRef.current?.send({ type: 'CONCEDE', byPlayer: localIdx });
+    }
+    setShowConcedeConfirm(false);
+    simActiveRef.current = false;
+    setFrame((prev) => concedeFrame(prev, concedingPlayer));
+  }, [netRole]);
 
   // Fixed-timestep physics animation loop while simulating
   useEffect(() => {
@@ -690,7 +753,9 @@ export function App() {
   };
 
   const handleCycleCamera = () => {
-    setCameraMode((prev) => (prev === 'PLAYER' ? 'OVERHEAD' : prev === 'OVERHEAD' ? 'MASSE' : 'PLAYER'));
+    setCameraMode((prev) =>
+      prev === 'PLAYER' ? 'FREE' : prev === 'FREE' ? 'OVERHEAD' : prev === 'OVERHEAD' ? 'MASSE' : 'PLAYER'
+    );
   };
 
   const handleElevationChange = (deg: number) => {
@@ -716,6 +781,10 @@ export function App() {
     frame.mode !== 'PRACTICE' && scoreDiff > pointsLeft && pointsLeft > 0
       ? Math.ceil((scoreDiff - pointsLeft) / 4)
       : 0;
+  const currentIsTrailing =
+    frame.scores[frame.currentPlayer] < frame.scores[frame.currentPlayer === 0 ? 1 : 0];
+  const canConcede =
+    frame.mode !== 'PRACTICE' && canShoot && currentIsTrailing && snookersNeeded > 2;
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#090d0b]">
@@ -754,14 +823,22 @@ export function App() {
                 <div className="text-[10px] uppercase tracking-wider text-[#d4af37] font-semibold">
                   {frame.playerNames[0]}
                 </div>
-                <div className="text-lg sm:text-xl font-bold tabular-nums text-white">
+                <div className="text-lg sm:text-xl font-bold tabular-nums text-white flex items-baseline gap-1.5">
                   {frame.scores[0]}
+                  {frame.mode !== 'PRACTICE' && frame.bestOf > 1 && (
+                    <span className="text-[11px] font-semibold text-[#d4af37]/90">({frame.framesWon[0]})</span>
+                  )}
                 </div>
               </div>
             </div>
 
             {/* Center Info */}
             <div className="flex flex-col items-center px-2 border-x border-white/10 min-w-[96px]">
+              {frame.mode !== 'PRACTICE' && frame.bestOf > 1 && (
+                <div className="text-[9px] uppercase tracking-[0.14em] text-[#d4af37]/85 font-semibold mb-0.5 tabular-nums">
+                  F{frame.frameNumber} · Best of {frame.bestOf}
+                </div>
+              )}
               <div className="flex items-center gap-1.5">
                 {legalColors.slice(0, 1).map((c) => (
                   <span
@@ -800,7 +877,10 @@ export function App() {
                   <div className="text-[10px] uppercase tracking-wider text-[#d4af37] font-semibold">
                     {frame.playerNames[1]}
                   </div>
-                  <div className="text-lg sm:text-xl font-bold tabular-nums text-white">
+                  <div className="text-lg sm:text-xl font-bold tabular-nums text-white flex items-baseline justify-end gap-1.5">
+                    {frame.bestOf > 1 && (
+                      <span className="text-[11px] font-semibold text-[#d4af37]/90">({frame.framesWon[1]})</span>
+                    )}
                     {frame.scores[1]}
                   </div>
                 </div>
@@ -865,11 +945,19 @@ export function App() {
             <button
               type="button"
               onClick={handleCycleCamera}
-              className="h-9 px-2.5 rounded-xl bg-[#0c1410]/90 backdrop-blur border border-white/15 text-xs font-medium text-[#e7e2d5] hover:border-[#d4af37]/60 flex items-center gap-1.5 cursor-pointer"
-              title="Switch Camera (Player / Overhead / Massé)"
+              className={`h-9 px-2.5 rounded-xl backdrop-blur border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                cameraMode === 'FREE'
+                  ? 'bg-sky-500/25 border-sky-400/70 text-sky-100'
+                  : 'bg-[#0c1410]/90 border-white/15 text-[#e7e2d5] hover:border-[#d4af37]/60'
+              }`}
+              title="Switch Camera (Player / Look Around / Overhead / Massé)"
             >
-              <Camera className="w-3.5 h-3.5 text-[#d4af37]" />
-              <span className="hidden sm:inline">{cameraMode}</span>
+              {cameraMode === 'FREE' ? (
+                <Eye className="w-3.5 h-3.5 text-sky-300" />
+              ) : (
+                <Camera className="w-3.5 h-3.5 text-[#d4af37]" />
+              )}
+              <span className="hidden sm:inline">{cameraMode === 'FREE' ? 'LOOK' : cameraMode}</span>
             </button>
 
             <button
@@ -905,19 +993,65 @@ export function App() {
         </div>
       )}
 
-      {/* Status Banner */}
-      {frame.phase !== 'MENU' && (frame.bannerMessage || !isLocalTurn) && (
-        <div className="pointer-events-none fixed top-[74px] sm:top-[76px] left-1/2 -translate-x-1/2 z-10 max-w-[92vw]">
-          <div className="bg-[#0b130e]/85 backdrop-blur-sm border border-[#d4af37]/25 rounded-full px-4 py-1 text-[11px] sm:text-xs text-[#f0eadc] whitespace-nowrap overflow-hidden text-ellipsis shadow-lg">
-            {frame.phase === 'BOT_THINKING'
-              ? frame.lastFoul
-                ? `${frame.bannerMessage} · Bot thinking...`
-                : 'Bot is lining up a shot...'
-              : frame.mode === 'ONLINE_1V1' && !isLocalTurn && frame.phase !== 'SIMULATING'
-              ? `Waiting for ${frame.playerNames[frame.currentPlayer]}'s shot...`
-              : canPlaceCue && frame.phase === 'BALL_IN_HAND'
-              ? 'Drag cue ball anywhere in the glowing D · Pull cue right to shoot'
-              : frame.bannerMessage}
+      {/* Status Banner + Concede Option when > 2 snookers needed */}
+      {frame.phase !== 'MENU' && (frame.bannerMessage || !isLocalTurn || canConcede) && (
+        <div className="pointer-events-none fixed top-[74px] sm:top-[82px] left-1/2 -translate-x-1/2 z-10 max-w-[92vw] flex flex-col items-center gap-1.5">
+          {(frame.bannerMessage || !isLocalTurn) && (
+            <div className="bg-[#0b130e]/85 backdrop-blur-sm border border-[#d4af37]/25 rounded-full px-4 py-1 text-[11px] sm:text-xs text-[#f0eadc] whitespace-nowrap overflow-hidden text-ellipsis shadow-lg">
+              {frame.phase === 'BOT_THINKING'
+                ? frame.lastFoul
+                  ? `${frame.bannerMessage} · Bot thinking...`
+                  : 'Bot is lining up a shot...'
+                : frame.mode === 'ONLINE_1V1' && !isLocalTurn && frame.phase !== 'SIMULATING'
+                ? `Waiting for ${frame.playerNames[frame.currentPlayer]}'s shot...`
+                : canPlaceCue && frame.phase === 'BALL_IN_HAND'
+                ? 'Drag cue ball anywhere in the glowing D · Pull cue right to shoot'
+                : frame.bannerMessage}
+            </div>
+          )}
+          {canConcede && (
+            <button
+              type="button"
+              onClick={() => setShowConcedeConfirm(true)}
+              className="pointer-events-auto flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-950/90 hover:bg-amber-900 border border-amber-400/55 text-amber-200 text-[11px] font-semibold shadow-lg cursor-pointer transition"
+            >
+              <Flag className="w-3 h-3" />
+              Concede Frame ({snookersNeeded} snookers needed)
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* CONCEDE CONFIRMATION MODAL */}
+      {showConcedeConfirm && frame.phase !== 'MENU' && (
+        <div className="fixed inset-0 z-40 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#101a14] border border-amber-400/45 rounded-3xl p-6 max-w-sm w-full shadow-2xl text-center">
+            <Flag className="w-8 h-8 text-amber-400 mx-auto mb-2" />
+            <h3 className="font-display text-2xl font-bold text-white mb-1">Concede Frame?</h3>
+            <p className="text-xs text-[#cfc9ba] mb-5">
+              You need <strong className="text-amber-300">{snookersNeeded} snookers</strong> to tie.
+              Award Frame {frame.frameNumber} to{' '}
+              <strong className="text-white">
+                {frame.playerNames[frame.currentPlayer === 0 ? 1 : 0]}
+              </strong>
+              ?
+            </p>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={handleConcedeFrame}
+                className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#111713] font-bold text-sm cursor-pointer"
+              >
+                Concede Frame
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowConcedeConfirm(false)}
+                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm cursor-pointer"
+              >
+                Keep Playing
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1077,35 +1211,76 @@ export function App() {
         </div>
       )}
 
-      {/* FRAME OVER MODAL */}
+      {/* FRAME / MATCH OVER MODAL */}
       {frame.phase === 'FRAME_OVER' && (
         <div className="fixed inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#101a14] border border-[#d4af37]/50 rounded-3xl p-7 max-w-md w-full text-center shadow-2xl">
             <Trophy className="w-12 h-12 text-[#d4af37] mx-auto mb-3" />
             <h2 className="font-display text-3xl font-bold text-white mb-1">
-              Frame Complete
+              {frame.bestOf > 1 && frame.matchWinner !== null
+                ? 'Match Complete'
+                : frame.bestOf > 1
+                ? `Frame ${frame.frameNumber} Complete`
+                : 'Frame Complete'}
             </h2>
+            {frame.bestOf > 1 && (
+              <div className="text-xs font-semibold uppercase tracking-[0.16em] text-[#d4af37] mb-2 tabular-nums">
+                Match {frame.framesWon[0]} – {frame.framesWon[1]} · Best of {frame.bestOf} (First to {frame.framesToWin})
+              </div>
+            )}
             <p className="text-sm text-[#cfc9ba] mb-5">{frame.bannerMessage}</p>
             <div className="grid grid-cols-2 gap-3 mb-6">
               <div className="bg-black/30 rounded-2xl p-3 border border-white/10">
                 <div className="text-[11px] uppercase text-[#d4af37]">{frame.playerNames[0]}</div>
-                <div className="text-2xl font-bold text-white tabular-nums">{frame.scores[0]}</div>
+                <div className="text-2xl font-bold text-white tabular-nums">
+                  {frame.scores[0]}
+                </div>
+                {frame.bestOf > 1 && (
+                  <div className="text-[11px] font-semibold text-emerald-300 tabular-nums">
+                    Frames: {frame.framesWon[0]}
+                  </div>
+                )}
                 <div className="text-[10px] text-[#9aa89e]">High Break: {frame.highestBreak[0]}</div>
               </div>
               <div className="bg-black/30 rounded-2xl p-3 border border-white/10">
                 <div className="text-[11px] uppercase text-[#d4af37]">{frame.playerNames[1]}</div>
-                <div className="text-2xl font-bold text-white tabular-nums">{frame.scores[1]}</div>
+                <div className="text-2xl font-bold text-white tabular-nums">
+                  {frame.scores[1]}
+                </div>
+                {frame.bestOf > 1 && (
+                  <div className="text-[11px] font-semibold text-emerald-300 tabular-nums">
+                    Frames: {frame.framesWon[1]}
+                  </div>
+                )}
                 <div className="text-[10px] text-[#9aa89e]">High Break: {frame.highestBreak[1]}</div>
               </div>
             </div>
             <div className="flex gap-2.5">
-              <button
-                type="button"
-                onClick={() => startGame(frame.mode, frame.botDifficulty)}
-                className="flex-1 py-3 rounded-xl bg-[#d4af37] text-[#111713] font-bold text-sm hover:bg-[#e7c655] cursor-pointer"
-              >
-                {frame.mode === 'ONLINE_1V1' && netRole === 'GUEST' ? 'Waiting for Host...' : 'Play Another Frame'}
-              </button>
+              {frame.bestOf > 1 && frame.matchWinner === null ? (
+                <button
+                  type="button"
+                  disabled={frame.mode === 'ONLINE_1V1' && netRole === 'GUEST'}
+                  onClick={handleNextFrame}
+                  className="flex-1 py-3 rounded-xl bg-[#d4af37] text-[#111713] font-bold text-sm hover:bg-[#e7c655] disabled:opacity-55 cursor-pointer"
+                >
+                  {frame.mode === 'ONLINE_1V1' && netRole === 'GUEST'
+                    ? 'Waiting for Host...'
+                    : `Start Frame ${frame.frameNumber + 1}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={frame.mode === 'ONLINE_1V1' && netRole === 'GUEST'}
+                  onClick={() => startGame(frame.mode, frame.botDifficulty)}
+                  className="flex-1 py-3 rounded-xl bg-[#d4af37] text-[#111713] font-bold text-sm hover:bg-[#e7c655] disabled:opacity-55 cursor-pointer"
+                >
+                  {frame.mode === 'ONLINE_1V1' && netRole === 'GUEST'
+                    ? 'Waiting for Host...'
+                    : frame.bestOf > 1
+                    ? 'Play New Match'
+                    : 'Play Another Frame'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1155,6 +1330,52 @@ export function App() {
                 className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 text-sm text-white focus:outline-none focus:border-[#d4af37]"
               />
             </label>
+
+            {/* Match Format (Host sets Best of N & First to K) */}
+            <div className="mb-4 bg-black/25 border border-white/10 rounded-2xl p-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] uppercase tracking-[0.14em] text-[#d4af37] font-semibold">
+                  Match Format
+                </span>
+                <span className="text-[10px] text-[#cfd6d1] tabular-nums">
+                  Best of <strong>{matchBestOf}</strong> · First to <strong>{matchToWin}</strong>
+                </span>
+              </div>
+              <div className="flex gap-1.5 mb-2">
+                {[1, 3, 5, 7, 9, 11].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => handleSetBestOf(n)}
+                    className={`flex-1 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer tabular-nums ${
+                      matchBestOf === n
+                        ? 'bg-[#d4af37]/25 border-[#d4af37] text-[#fff4d1]'
+                        : 'bg-black/30 border-white/10 text-[#b5bfb8] hover:border-white/25'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="flex items-center justify-between bg-black/30 rounded-lg px-2 py-1 border border-white/10">
+                  <span className="text-[#b5bfb8]">Best of</span>
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => handleSetBestOf(matchBestOf - 2)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">-</button>
+                    <span className="w-5 text-center font-bold text-white tabular-nums">{matchBestOf}</span>
+                    <button type="button" onClick={() => handleSetBestOf(matchBestOf + 2)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">+</button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between bg-black/30 rounded-lg px-2 py-1 border border-white/10">
+                  <span className="text-[#b5bfb8]">To win</span>
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => handleSetFramesToWin(matchToWin - 1)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">-</button>
+                    <span className="w-5 text-center font-bold text-white tabular-nums">{matchToWin}</span>
+                    <button type="button" onClick={() => handleSetFramesToWin(matchToWin + 1)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">+</button>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             {/* Waiting as Host */}
             {netRole === 'HOST' && roomCode && netStatus !== 'ERROR' ? (
@@ -1242,21 +1463,21 @@ export function App() {
       {/* FULL-SCREEN WELCOME / MODE MENU */}
       {frame.phase === 'MENU' && (
         <div className="fixed inset-0 z-30 bg-gradient-to-t from-[#080d0a]/95 via-[#09110c]/75 to-[#09110c]/45 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="max-w-xl w-full bg-[#0e1712]/92 border border-[#d4af37]/40 rounded-3xl p-6 sm:p-8 shadow-2xl">
-            <div className="flex items-center gap-2 text-[#d4af37] text-[11px] font-semibold uppercase tracking-[0.22em] mb-2">
+          <div className="max-w-xl w-full max-h-[92vh] overflow-y-auto bg-[#0e1712]/92 border border-[#d4af37]/40 rounded-3xl p-5 sm:p-7 shadow-2xl">
+            <div className="flex items-center gap-2 text-[#d4af37] text-[11px] font-semibold uppercase tracking-[0.22em] mb-1.5">
               <Sparkles className="w-3.5 h-3.5" /> Official 15-Red British Snooker
             </div>
-            <h1 className="font-display text-4xl sm:text-5xl font-bold text-white tracking-tight mb-2">
+            <h1 className="font-display text-3xl sm:text-5xl font-bold text-white tracking-tight mb-1.5">
               Crucible 147
             </h1>
-            <p className="text-sm text-[#c8c2b4] mb-6 leading-relaxed">
+            <p className="text-xs sm:text-sm text-[#c8c2b4] mb-4 leading-relaxed">
               Realistic 3D physics with curved spin guidelines, cue elevation for swerve &amp; massé
               shots, fine-tune aim wheel, full rules engine, and zero paywalls.
             </p>
 
             {/* Opponent Selector */}
-            <div className="mb-5">
-              <div className="text-[10px] uppercase tracking-[0.16em] text-[#d4af37] font-semibold mb-2">
+            <div className="mb-3.5">
+              <div className="text-[10px] uppercase tracking-[0.16em] text-[#d4af37] font-semibold mb-1.5">
                 Choose Opponent
               </div>
               <div className="grid grid-cols-3 gap-2 mb-2">
@@ -1271,7 +1492,7 @@ export function App() {
                     key={opt.id}
                     type="button"
                     onClick={() => setSelectedBotDiff(opt.id)}
-                    className={`py-2 px-1.5 rounded-xl border transition cursor-pointer text-center ${
+                    className={`py-1.5 px-1.5 rounded-xl border transition cursor-pointer text-center ${
                       selectedBotDiff === opt.id
                         ? 'bg-[#d4af37]/25 border-[#d4af37] text-[#fff4d1]'
                         : 'bg-black/25 border-white/10 text-[#b5bfb8] hover:border-white/25'
@@ -1285,7 +1506,7 @@ export function App() {
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [
-                    { id: 'RONNIE', label: "Ronnie O'Sullivan", sub: 'The Rocket · Pots everything' },
+                    { id: 'RONNIE', label: "Ronnie O'Sullivan", sub: 'Master cue control · 100+ breaks' },
                     { id: 'SELBY', label: 'Mark Selby', sub: 'Ultimate safety & snookers' },
                   ] as Array<{ id: BotDifficulty; label: string; sub: string }>
                 ).map((opt) => (
@@ -1293,7 +1514,7 @@ export function App() {
                     key={opt.id}
                     type="button"
                     onClick={() => setSelectedBotDiff(opt.id)}
-                    className={`py-2 px-2.5 rounded-xl border transition cursor-pointer text-center ${
+                    className={`py-1.5 px-2.5 rounded-xl border transition cursor-pointer text-center ${
                       selectedBotDiff === opt.id
                         ? opt.id === 'RONNIE'
                           ? 'bg-red-500/20 border-red-400 text-red-100'
@@ -1308,16 +1529,64 @@ export function App() {
               </div>
             </div>
 
+            {/* Match Format (Applies to Bot, Local 1v1, and Online 1v1) */}
+            <div className="mb-4 bg-black/25 border border-white/10 rounded-2xl p-2.5">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10px] uppercase tracking-[0.16em] text-[#d4af37] font-semibold">
+                  Match Format
+                </span>
+                <span className="text-[10px] text-[#cfd6d1] tabular-nums">
+                  Best of <strong>{matchBestOf}</strong> · First to <strong>{matchToWin}</strong> wins
+                </span>
+              </div>
+              <div className="flex gap-1.5 mb-2">
+                {[1, 3, 5, 7, 9, 11].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => handleSetBestOf(n)}
+                    className={`flex-1 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer tabular-nums ${
+                      matchBestOf === n
+                        ? 'bg-[#d4af37]/25 border-[#d4af37] text-[#fff4d1]'
+                        : 'bg-black/30 border-white/10 text-[#b5bfb8] hover:border-white/25'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="flex items-center justify-between bg-black/30 rounded-lg px-2 py-1 border border-white/10">
+                  <span className="text-[#b5bfb8]">Total frames</span>
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => handleSetBestOf(matchBestOf - 2)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">-</button>
+                    <span className="w-5 text-center font-bold text-white tabular-nums">{matchBestOf}</span>
+                    <button type="button" onClick={() => handleSetBestOf(matchBestOf + 2)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">+</button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between bg-black/30 rounded-lg px-2 py-1 border border-white/10">
+                  <span className="text-[#b5bfb8]">Frames to win</span>
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => handleSetFramesToWin(matchToWin - 1)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">-</button>
+                    <span className="w-5 text-center font-bold text-white tabular-nums">{matchToWin}</span>
+                    <button type="button" onClick={() => handleSetFramesToWin(matchToWin + 1)} className="w-5 h-5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer">+</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Mode Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => startGame('BOT', selectedBotDiff)}
-                className="p-4 rounded-2xl bg-gradient-to-br from-[#e5c158] to-[#b58d1b] text-[#101712] text-left hover:brightness-105 transition shadow-xl cursor-pointer"
+                className="p-3.5 rounded-2xl bg-gradient-to-br from-[#e5c158] to-[#b58d1b] text-[#101712] text-left hover:brightness-105 transition shadow-xl cursor-pointer"
               >
-                <Bot className="w-5 h-5 mb-2" />
+                <Bot className="w-5 h-5 mb-1.5" />
                 <div className="font-bold text-base">Vs {BOT_DISPLAY_NAMES[selectedBotDiff]}</div>
-                <div className="text-xs opacity-80">Full match · 15 reds + colours</div>
+                <div className="text-xs opacity-80">
+                  Best of {matchBestOf} · First to {matchToWin}
+                </div>
               </button>
 
               <button

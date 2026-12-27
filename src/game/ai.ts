@@ -148,10 +148,13 @@ function runQuickRollout(
     if (summary.cuePotted) {
       return { balls: simBalls, summary, cuePotted: true, targetPotted: false, legalFirstHit: false };
     }
-    // Wait briefly (~0.6s) after pot so cue ball finishes settling on short shots, or abort early on miss!
+    // Wait until cue ball settles into its true positional zone (or 1.4s standard / 2.6s for Ronnie!)
     if (targetRef && targetRef.potted) {
       stepsSinceTargetPot++;
-      if (stepsSinceTargetPot > Math.round(1.4 / dt)) break;
+      const cueRef = simBalls.find((b) => b.color === 'cue');
+      const cueSpd = cueRef && !cueRef.potted ? Math.hypot(cueRef.vx, cueRef.vz) : 0;
+      if (stepsSinceTargetPot > Math.round(1.1 / dt) && cueSpd < 0.08) break;
+      if (stepsSinceTargetPot > Math.round(2.6 / dt)) break;
     }
     if (!moving) break;
   }
@@ -313,12 +316,18 @@ function findPlantCandidates(
 
 /**
  * Evaluates cue-ball position quality for the NEXT shot after potting a ball!
+ * In `masterControl` (Ronnie O'Sullivan) mode, rewards:
+ * - Natural gentle cut angles (16°–44°) instead of dead-straight leaves
+ * - Multiple open backup pots so a break never hits a dead end
+ * - Prime Black/Pink scoring zone when on Reds
+ * - Zero cushion-trapped leaves!
  */
 function evaluateNextShotPosition(
   frame: FrameState,
   postBalls: BallState[],
   pottedColor: BallColorName,
-  preferColors: boolean
+  preferColors: boolean,
+  masterControl = false
 ): number {
   const cue = postBalls.find((b) => b.color === 'cue');
   if (!cue || cue.potted) return -999;
@@ -337,7 +346,7 @@ function evaluateNextShotPosition(
   } else {
     const order: BallColorName[] = ['yellow', 'green', 'brown', 'blue', 'pink', 'black'];
     const nextC = order.find((c) => postBalls.some((b) => !b.potted && b.color === c));
-    if (!nextC) return 20;
+    if (!nextC) return 25;
     nextLegal = [nextC];
   }
 
@@ -345,20 +354,71 @@ function evaluateNextShotPosition(
     TABLE_HALF_LEN - Math.abs(cue.x),
     TABLE_HALF_WID - Math.abs(cue.z)
   );
-  const railPenalty = cushionDist < 0.09 ? -1.4 : cushionDist < 0.16 ? -0.45 : 0;
+  const railPenalty = masterControl
+    ? cushionDist < 0.11
+      ? -2.8
+      : cushionDist < 0.20
+      ? -0.95
+      : 0
+    : cushionDist < 0.09
+    ? -1.4
+    : cushionDist < 0.16
+    ? -0.45
+    : 0;
 
-  const nextCands = findDirectPotCandidates(postBalls, cue, nextLegal, 0.28, 0.003, nextPreferValue);
+  const nextCands = findDirectPotCandidates(postBalls, cue, nextLegal, 0.26, 0.0025, nextPreferValue);
   if (nextCands.length === 0) {
-    return -3.2 + railPenalty;
+    return (masterControl ? -7.5 : -3.2) + railPenalty;
   }
 
   const best = nextCands[0];
-  let bonus = best.score * 1.45 + railPenalty;
-  if (nextPreferValue && (best.target.color === 'black' || best.target.color === 'pink')) {
-    bonus += 1.8;
-  }
-  if (pottedColor === 'black' && frame.targetPhase === 'COLOR') {
-    bonus += 0.9;
+  let bonus = best.score * (masterControl ? 1.85 : 1.45) + railPenalty;
+
+  if (masterControl) {
+    // 1. Reward landing with an ideal controlled natural angle (avoid trapped dead-straight shots)
+    if (best.alignment >= 0.72 && best.alignment <= 0.96) {
+      bonus += 1.35;
+    } else if (best.alignment > 0.992 && redsLeft > 1) {
+      bonus -= 0.45; // dead straight limits next-ball angle choices
+    }
+
+    // 2. Reward short-to-medium crisp cue-ball distance to the next ball (pinpoint pace control!)
+    if (best.cgDist <= 0.75) {
+      bonus += 1.25;
+    } else if (best.cgDist <= 1.25) {
+      bonus += 0.55;
+    } else if (best.cgDist > 2.0) {
+      bonus -= 0.85;
+    }
+
+    // 3. Reward multiple open backup pots so Ronnie ALWAYS has a continuation!
+    const backupCount = Math.min(3, Math.max(0, nextCands.length - 1));
+    bonus += backupCount * 0.60;
+
+    // 4. Strong preference for Black (7) & Pink (6) high-scoring century loops when reds remain!
+    if (nextPreferValue) {
+      if (best.target.color === 'black') bonus += 2.6;
+      else if (best.target.color === 'pink') bonus += 2.0;
+      else if (best.target.color === 'blue') bonus += 1.1;
+      if (cue.x > 0.62) bonus += 0.9; // stay in the scoring end!
+    } else if (redsLeft > 0 && frame.targetPhase === 'COLOR') {
+      // Returning from colour onto a red: stay close to the heart of the reds!
+      if (cue.x > 0.45) bonus += 0.75;
+    }
+
+    // 5. Reward gently keeping the break flowing on Black/Pink
+    if (pottedColor === 'black' && frame.targetPhase === 'COLOR') {
+      bonus += 1.4;
+    } else if (pottedColor === 'pink' && frame.targetPhase === 'COLOR') {
+      bonus += 0.85;
+    }
+  } else {
+    if (nextPreferValue && (best.target.color === 'black' || best.target.color === 'pink')) {
+      bonus += 1.8;
+    }
+    if (pottedColor === 'black' && frame.targetPhase === 'COLOR') {
+      bonus += 0.9;
+    }
   }
   return bonus;
 }
@@ -374,20 +434,21 @@ function verifyAndRefinePot(
   legalColors: BallColorName[],
   power: number,
   spinY: number,
-  wideSearch: boolean
+  wideSearch: boolean,
+  spinX = 0
 ): { shot: ShotInput; rollout: RolloutResult } | null {
   const offsets = wideSearch
     ? [0, -0.0035, 0.0035, -0.0075, 0.0075, -0.012, 0.012, -0.018, 0.018]
     : [0, -0.004, 0.004, -0.009, 0.009];
 
   const screenDt = PHYSICS_DT * 4;
-  const maxSec = Math.min(3.2, 1.45 + (cand.cgDist + cand.tpDist) * 0.55);
+  const maxSec = Math.min(3.8, 1.8 + (cand.cgDist + cand.tpDist) * 0.65);
 
   for (const off of offsets) {
     const shot: ShotInput = {
       aimAngle: cand.aimAngle + off,
       power,
-      spinX: 0,
+      spinX,
       spinY,
       elevationDeg: 0,
     };
@@ -408,7 +469,7 @@ function verifyAndRefinePot(
         legalColors,
         cand.isPlant ? null : cand.target.id,
         PHYSICS_DT,
-        maxSec + 0.3,
+        maxSec + 0.5,
         true
       );
       if (exact.legalFirstHit && exact.targetPotted && !exact.cuePotted) {
@@ -709,9 +770,20 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
   }
 
   const maxCands =
-    difficulty === 'RONNIE' ? 10 : difficulty === 'HARD' ? 8 : difficulty === 'SELBY' ? 7 : 6;
-  const spinPowerPlans: Array<{ pMul: number; spinY: number }> =
-    difficulty === 'MEDIUM'
+    difficulty === 'RONNIE' ? 12 : difficulty === 'HARD' ? 8 : difficulty === 'SELBY' ? 7 : 6;
+  const spinPowerPlans: Array<{ pMul: number; spinY: number; spinX?: number }> =
+    difficulty === 'RONNIE'
+      ? [
+          { pMul: 0.78, spinY: 0.18, spinX: 0 },     // soft dead-weight roll
+          { pMul: 0.90, spinY: -0.45, spinX: 0 },    // stun hold
+          { pMul: 0.96, spinY: -0.88, spinX: 0 },    // deep screw draw
+          { pMul: 1.00, spinY: -0.05, spinX: 0 },    // natural stun-follow
+          { pMul: 1.06, spinY: 0.50, spinX: 0 },     // smooth follow
+          { pMul: 1.22, spinY: 0.85, spinX: 0 },     // firm pack-opening follow
+          { pMul: 1.00, spinY: 0.15, spinX: -0.55 }, // left running/check side
+          { pMul: 1.00, spinY: 0.15, spinX: 0.55 },  // right running/check side
+        ]
+      : difficulty === 'MEDIUM'
       ? [
           { pMul: 0.94, spinY: -0.2 },
           { pMul: 1.04, spinY: 0.35 },
@@ -722,31 +794,42 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
           { pMul: 1.08, spinY: 0.55 },
         ];
 
+  const isRonnie = difficulty === 'RONNIE';
   let bestChoice: { shot: ShotInput; posScore: number; potQuality: number } | null = null;
 
   for (let idx = 0; idx < Math.min(candidates.length, maxCands); idx++) {
     const cand = candidates[idx];
     for (const plan of spinPowerPlans) {
-      const power = Math.max(0.20, Math.min(0.84, cand.basePower * plan.pMul));
+      const power = Math.max(0.18, Math.min(0.86, cand.basePower * plan.pMul));
       const verified = verifyAndRefinePot(
         frame.balls,
         cand,
         legalColors,
         power,
         plan.spinY,
-        difficulty === 'RONNIE' || difficulty === 'HARD' || difficulty === 'SELBY' || difficulty === 'MEDIUM'
+        true,
+        plan.spinX ?? 0
       );
       if (!verified) continue;
 
       const posScore =
-        evaluateNextShotPosition(frame, verified.rollout.balls, cand.target.color, true) +
-        cand.score * 0.45;
+        evaluateNextShotPosition(
+          frame,
+          verified.rollout.balls,
+          cand.target.color,
+          true,
+          isRonnie
+        ) +
+        cand.score * (isRonnie ? 0.35 : 0.45);
       if (!bestChoice || posScore > bestChoice.posScore) {
         bestChoice = { shot: verified.shot, posScore, potQuality: cand.alignment };
       }
     }
-    // Fast early exit when we already locked a strong Black/Pink loop!
-    if (bestChoice && bestChoice.posScore >= 4.2 && idx >= 2) break;
+    // Early exit once a strong loop is found (Ronnie checks deeper for near-perfect Black/Pink leaves!)
+    if (bestChoice) {
+      if (isRonnie && bestChoice.posScore >= 10.5 && idx >= 4) break;
+      if (!isRonnie && bestChoice.posScore >= 4.2 && idx >= 2) break;
+    }
   }
 
   // Ronnie fallback: check ALL remaining pottable balls & plants across wider speeds

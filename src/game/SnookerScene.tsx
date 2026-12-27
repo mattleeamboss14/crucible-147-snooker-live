@@ -1126,13 +1126,19 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     // - Double-tap / double-click -> reset back to low default aiming view
     const raycaster = new THREE.Raycaster();
     const tablePlaneMath = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    let interactionMode: 'NONE' | 'PENDING' | 'AIM' | 'CAM_TILT' | 'PLACE_CUE' = 'NONE';
+    let interactionMode: 'NONE' | 'PENDING' | 'AIM' | 'CAM_TILT' | 'ORBIT' | 'PLACE_CUE' = 'NONE';
     let startX = 0;
     let startY = 0;
     let lastPointerX = 0;
     let lastPointerY = 0;
     let smoothAimDx = 0;
-    let viewTilt = 0; // -1 = Wide Table (photo-3), 0 = Low Aim (photo-1), +1 = Higher Lateral Aim (photo-2, springs back on release!)
+    let viewTilt = 0; // -1 = Wide Table (photo-3), 0 = Low Aim (photo-1), +1 = Pocket Peek (springs back on release!)
+    let orbitYaw = Math.PI; // free look-around azimuth (radians around focus)
+    let orbitPitch = 0.56;  // free look-around elevation (radians above horizon)
+    let orbitDist = 3.25;   // free look-around distance (meters)
+    let prevCamMode: CameraMode = propsRef.current.cameraMode;
+    const activeTouches = new Map<number, { x: number; y: number }>();
+    let lastPinchDist: number | null = null;
     let lastSeenResetToken = propsRef.current.camResetToken;
     let wasSimulating = false;
     let trackedObjId: string | null = null;
@@ -1143,20 +1149,24 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     let lastTapTime = 0;
     let labelClearTimer: number | null = null;
 
-    const showViewLabel = (tilt: number, holdMs = 1100) => {
+    const showToast = (label: string, holdMs = 1100) => {
       const cb = propsRef.current.onCameraViewChange;
       if (!cb) return;
+      cb(label);
+      if (labelClearTimer !== null) window.clearTimeout(labelClearTimer);
+      labelClearTimer = window.setTimeout(() => {
+        propsRef.current.onCameraViewChange?.(null);
+      }, holdMs);
+    };
+
+    const showViewLabel = (tilt: number, holdMs = 1100) => {
       const label =
         tilt > 0.25
           ? 'Pocket View · Release to return'
           : tilt < -0.28
           ? 'Wide Table · Double-tap to reset'
           : 'Low Aim View';
-      cb(label);
-      if (labelClearTimer !== null) window.clearTimeout(labelClearTimer);
-      labelClearTimer = window.setTimeout(() => {
-        propsRef.current.onCameraViewChange?.(null);
-      }, holdMs);
+      showToast(label, holdMs);
     };
 
     const getTablePoint = (clientX: number, clientY: number): THREE.Vector3 | null => {
@@ -1171,7 +1181,33 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      const { ballInHand: bih, freePlacement: fp, onPlaceCueBall: placeCb } = propsRef.current;
+      if (e.pointerType === 'touch') {
+        activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activeTouches.size === 2) {
+          const pts = Array.from(activeTouches.values());
+          lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        }
+      }
+
+      const { ballInHand: bih, freePlacement: fp, onPlaceCueBall: placeCb, cameraMode: cMode } = propsRef.current;
+
+      // In Look Around mode, drag anywhere to orbit 360° around the table without changing aim!
+      if (cMode === 'FREE') {
+        const nowMs = performance.now();
+        if (nowMs - lastTapTime < 280) {
+          orbitYaw = propsRef.current.shotInput.aimAngle + Math.PI;
+          orbitPitch = 0.56;
+          orbitDist = 3.25;
+          showToast('Look Around reset', 900);
+        }
+        lastTapTime = nowMs;
+        interactionMode = 'ORBIT';
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        renderer.domElement.setPointerCapture(e.pointerId);
+        return;
+      }
+
       if (bih || fp) {
         const pt = getTablePoint(e.clientX, e.clientY);
         const cue = ballsRef.current.find((b) => b.color === 'cue');
@@ -1205,6 +1241,19 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+        activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activeTouches.size === 2 && propsRef.current.cameraMode === 'FREE') {
+          const pts = Array.from(activeTouches.values());
+          const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          if (lastPinchDist !== null) {
+            orbitDist = Math.max(1.45, Math.min(5.6, orbitDist - (d - lastPinchDist) * 0.01));
+          }
+          lastPinchDist = d;
+          return;
+        }
+      }
+
       if (interactionMode === 'PLACE_CUE') {
         const pt = getTablePoint(e.clientX, e.clientY);
         if (pt) propsRef.current.onPlaceCueBall(pt.x, pt.z);
@@ -1215,6 +1264,12 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       const dy = e.clientY - lastPointerY;
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
+
+      if (interactionMode === 'ORBIT') {
+        orbitYaw += dx * 0.0065;
+        orbitPitch = Math.max(0.14, Math.min(1.26, orbitPitch + dy * 0.0055));
+        return;
+      }
 
       if (interactionMode === 'PENDING') {
         const totalDx = e.clientX - startX;
@@ -1233,8 +1288,8 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       }
 
       if (interactionMode === 'CAM_TILT') {
-        // Pull DOWN (dy > 0) -> +1 (elevated peek angle — automatically rebounds on release!)
-        // Push UP   (dy < 0) -> -1 (wide overview of the whole table)
+        // Pull DOWN (dy > 0) -> +1 (Pocket View — automatically rebounds on release!)
+        // Push UP   (dy < 0) -> -1 (Wide Table overview)
         viewTilt = Math.max(-1, Math.min(1, viewTilt + dy * 0.0068));
         showViewLabel(viewTilt, 1000);
         return;
@@ -1253,9 +1308,12 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        activeTouches.delete(e.pointerId);
+        if (activeTouches.size < 2) lastPinchDist = null;
+      }
       if (interactionMode === 'CAM_TILT' && viewTilt > 0) {
-        // Clear toast quickly as downward peek springs back to Low Aim View
         if (labelClearTimer !== null) window.clearTimeout(labelClearTimer);
         labelClearTimer = window.setTimeout(() => {
           propsRef.current.onCameraViewChange?.(null);
@@ -1265,10 +1323,17 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       smoothAimDx = 0;
     };
 
+    const onWheel = (e: WheelEvent) => {
+      if (propsRef.current.cameraMode !== 'FREE') return;
+      e.preventDefault();
+      orbitDist = Math.max(1.45, Math.min(5.6, orbitDist + e.deltaY * 0.0026));
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerUp);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
     const onResize = () => {
       if (!container) return;
@@ -1570,11 +1635,38 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         return bestPkt;
       };
 
-      // --- CAMERA FRAMING (Anti-dizziness wide shot camera + pocket-aware downward peek!) ---
+      // Detect transition into FREE Look-Around mode so camera starts smoothly from current vantage
+      if (cMode === 'FREE' && prevCamMode !== 'FREE') {
+        const focusX = cue && !cue.potted ? cue.x * 0.35 : 0;
+        const focusZ = cue && !cue.potted ? cue.z * 0.35 : 0;
+        const dx = camPos.x - focusX;
+        const dy = Math.max(0.35, camPos.y - 0.02);
+        const dz = camPos.z - focusZ;
+        const dHoriz = Math.hypot(dx, dz) || 1;
+        orbitDist = Math.max(1.8, Math.min(5.2, Math.hypot(dHoriz, dy)));
+        orbitYaw = Math.atan2(dz, dx);
+        orbitPitch = Math.max(0.22, Math.min(1.18, Math.atan2(dy, dHoriz)));
+        showToast('Look Around · Drag to orbit · Scroll/pinch to zoom', 2200);
+      }
+      prevCamMode = cMode;
+
+      // --- CAMERA FRAMING (Anti-dizziness wide shot camera + pocket-aware downward peek + Free Look!) ---
       let camLerpPos = 0.11;
       let camLerpLook = 0.15;
 
-      if (cMode === 'OVERHEAD') {
+      if (cMode === 'FREE' && !simNow) {
+        const focusX = cue && !cue.potted ? cue.x * 0.32 : 0;
+        const focusZ = cue && !cue.potted ? cue.z * 0.32 : 0;
+        const cosP = Math.cos(orbitPitch);
+        desiredPos.set(
+          focusX + Math.cos(orbitYaw) * orbitDist * cosP,
+          Math.max(0.28, 0.02 + Math.sin(orbitPitch) * orbitDist),
+          focusZ + Math.sin(orbitYaw) * orbitDist * cosP
+        );
+        desiredLook.set(focusX, 0.02, focusZ);
+        camLerpPos = interactionMode === 'ORBIT' ? 0.28 : 0.14;
+        camLerpLook = 0.18;
+      } else if (cMode === 'OVERHEAD') {
         desiredPos.set(0, 2.58, 0.02);
         desiredLook.set(0, 0, 0);
       } else if (simNow) {
@@ -1822,6 +1914,7 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);

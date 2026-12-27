@@ -25,10 +25,24 @@ export const BOT_DISPLAY_NAMES: Record<BotDifficulty, string> = {
   SELBY: 'Mark Selby',
 };
 
+export interface MatchOptions {
+  bestOf?: number;
+  framesToWin?: number;
+  framesWon?: [number, number];
+  frameNumber?: number;
+  startingPlayer?: 0 | 1;
+}
+
+export function normalizeBestOf(rawBestOf: number): number {
+  const clamped = Math.max(1, Math.min(35, Math.round(rawBestOf)));
+  return clamped % 2 === 0 ? clamped + 1 : clamped;
+}
+
 export function createNewFrame(
   mode: GameMode,
   botDifficulty: BotDifficulty = 'EASY',
-  playerNames?: [string, string]
+  playerNames?: [string, string],
+  matchOptions?: MatchOptions
 ): FrameState {
   const names: [string, string] =
     playerNames ??
@@ -38,12 +52,30 @@ export function createNewFrame(
       ? ['Practice', 'Solo']
       : ['Player 1', 'Player 2']);
 
+  const bestOf = mode === 'PRACTICE' ? 1 : Math.max(1, Math.min(35, Math.round(matchOptions?.bestOf ?? 1)));
+  const defaultToWin = Math.floor(bestOf / 2) + 1;
+  const framesToWin =
+    mode === 'PRACTICE'
+      ? 1
+      : Math.max(1, Math.min(bestOf, Math.round(matchOptions?.framesToWin ?? defaultToWin)));
+  const framesWon: [number, number] = matchOptions?.framesWon
+    ? [matchOptions.framesWon[0], matchOptions.framesWon[1]]
+    : [0, 0];
+  const frameNumber = matchOptions?.frameNumber ?? 1;
+  const startingPlayer: 0 | 1 = matchOptions?.startingPlayer ?? 0;
+  const botBreaks = mode === 'BOT' && startingPlayer === 1;
+
   return {
     mode,
     botDifficulty,
     playerNames: names,
     scores: [0, 0],
-    currentPlayer: 0,
+    framesWon,
+    bestOf,
+    framesToWin,
+    frameNumber,
+    matchWinner: null,
+    currentPlayer: startingPlayer,
     currentBreak: 0,
     highestBreak: [0, 0],
     targetPhase: 'RED',
@@ -53,13 +85,66 @@ export function createNewFrame(
     snookered: false,
     consecutiveMisses: 0,
     lastFoul: null,
-    bannerMessage: mode === 'PRACTICE' ? 'Solo Practice — Drag to aim, adjust spin & elevation' : 'Break off from the D-zone',
-    phase: 'BALL_IN_HAND',
+    bannerMessage:
+      mode === 'PRACTICE'
+        ? 'Solo Practice — Drag to aim, adjust spin & elevation'
+        : bestOf > 1
+        ? `Frame ${frameNumber} (Best of ${bestOf} · First to ${framesToWin}) — ${names[startingPlayer]} breaks off`
+        : 'Break off from the D-zone',
+    phase: botBreaks ? 'BOT_THINKING' : 'BALL_IN_HAND',
     winner: null,
     balls: createInitialBalls(),
     shotCount: 0,
     respottedBlackMode: false,
   };
+}
+
+export function createNextFrameInMatch(prevFrame: FrameState): FrameState {
+  const nextNumber = prevFrame.frameNumber + 1;
+  // Official alternating break-off each frame
+  const nextStarter: 0 | 1 = (nextNumber - 1) % 2 === 0 ? 0 : 1;
+  return createNewFrame(prevFrame.mode, prevFrame.botDifficulty, prevFrame.playerNames, {
+    bestOf: prevFrame.bestOf,
+    framesToWin: prevFrame.framesToWin,
+    framesWon: prevFrame.framesWon,
+    frameNumber: nextNumber,
+    startingPlayer: nextStarter,
+  });
+}
+
+export function finalizeFrameWin(frame: FrameState, winner: 0 | 1, summaryLine: string): FrameState {
+  frame.framesWon = [frame.framesWon[0], frame.framesWon[1]];
+  frame.framesWon[winner] += 1;
+  frame.winner = winner;
+  frame.phase = 'FRAME_OVER';
+  if (frame.framesWon[winner] >= frame.framesToWin) {
+    frame.matchWinner = winner;
+    frame.bannerMessage =
+      frame.bestOf > 1
+        ? `${frame.playerNames[winner]} wins the MATCH ${frame.framesWon[0]}–${frame.framesWon[1]}!`
+        : summaryLine;
+  } else {
+    frame.matchWinner = null;
+    frame.bannerMessage = `${summaryLine} · Match ${frame.framesWon[0]}–${frame.framesWon[1]} (first to ${frame.framesToWin})`;
+  }
+  return frame;
+}
+
+export function concedeFrame(prevFrame: FrameState, concedingPlayer: 0 | 1): FrameState {
+  const opp: 0 | 1 = concedingPlayer === 0 ? 1 : 0;
+  const frame: FrameState = {
+    ...prevFrame,
+    scores: [...prevFrame.scores] as [number, number],
+    framesWon: [...prevFrame.framesWon] as [number, number],
+    highestBreak: [...prevFrame.highestBreak] as [number, number],
+    balls: prevFrame.balls.map((b) => ({ ...b })),
+    lastFoul: null,
+  };
+  return finalizeFrameWin(
+    frame,
+    opp,
+    `${frame.playerNames[concedingPlayer]} conceded Frame ${frame.frameNumber} — ${frame.playerNames[opp]} wins!`
+  );
 }
 
 export function getRedsRemaining(balls: BallState[]): number {
@@ -287,14 +372,10 @@ function checkFrameEnd(frame: FrameState, nextStarter: 0 | 1): boolean {
   const colorsLeft = frame.balls.filter((b) => !b.potted && b.color !== 'cue' && b.color !== 'red');
   if (redsLeft === 0 && colorsLeft.length === 0) {
     if (frame.scores[0] > frame.scores[1]) {
-      frame.winner = 0;
-      frame.phase = 'FRAME_OVER';
-      frame.bannerMessage = `${frame.playerNames[0]} wins the frame ${frame.scores[0]}–${frame.scores[1]}!`;
+      finalizeFrameWin(frame, 0, `${frame.playerNames[0]} wins Frame ${frame.frameNumber} (${frame.scores[0]}–${frame.scores[1]})!`);
       return true;
     } else if (frame.scores[1] > frame.scores[0]) {
-      frame.winner = 1;
-      frame.phase = 'FRAME_OVER';
-      frame.bannerMessage = `${frame.playerNames[1]} wins the frame ${frame.scores[1]}–${frame.scores[0]}!`;
+      finalizeFrameWin(frame, 1, `${frame.playerNames[1]} wins Frame ${frame.frameNumber} (${frame.scores[1]}–${frame.scores[0]})!`);
       return true;
     } else {
       // Official Re-spotted Black on a tie!
@@ -515,18 +596,16 @@ export function resolveShot(prevFrame: FrameState, summary: ShotSummary): FrameS
 
     if (frame.respottedBlackMode) {
       // Foul on re-spotted black immediately ends the frame!
-      frame.winner = opp;
-      frame.phase = 'FRAME_OVER';
-      frame.bannerMessage = `Foul on re-spotted Black! ${frame.playerNames[opp]} wins!`;
-      return frame;
+      return finalizeFrameWin(frame, opp, `Foul on re-spotted Black! ${frame.playerNames[opp]} wins!`);
     }
 
     // Official 3-miss rule: 3rd consecutive miss from a non-snookered position awards the frame
     if (isMiss && !prevFrame.snookered && frame.consecutiveMisses >= MISS_CAP) {
-      frame.winner = opp;
-      frame.phase = 'FRAME_OVER';
-      frame.bannerMessage = `3 consecutive misses by ${frame.playerNames[p]} — ${frame.playerNames[opp]} wins the frame!`;
-      return frame;
+      return finalizeFrameWin(
+        frame,
+        opp,
+        `3 consecutive misses by ${frame.playerNames[p]} — ${frame.playerNames[opp]} wins the frame!`
+      );
     }
 
     const missWarning =
