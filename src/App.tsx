@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { AimWheel } from './components/AimWheel';
 import { CuePowerControl } from './components/CuePowerControl';
+import { InstallAppButton } from './components/InstallAppButton';
 import { SpinElevationPad } from './components/SpinElevationPad';
 import { SnookerScene } from './game/SnookerScene';
 import { chooseBotShot, findBestDPlacementForBot, getSuggestedAimAngle } from './game/ai';
@@ -1619,6 +1620,8 @@ export function App() {
                 <div className="text-xs text-[#b7c1ba]">Free room link · live WebRTC</div>
               </button>
             </div>
+
+            <InstallAppButton />
           </div>
         </div>
       )}
