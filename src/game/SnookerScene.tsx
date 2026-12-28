@@ -933,59 +933,67 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       });
     };
 
-    // --- HIGH-VISIBILITY, DETAILED 3D SNOOKER CUE STICK ---
+    // --- AUTHENTIC SLENDER 3D BRITISH SNOOKER CUE STICK ---
+    // Note: rotating a vertical CylinderGeometry by -PI/2 around Z maps local +Y (radiusTop)
+    // to +X (tip end) and local -Y (radiusBottom) to -X (butt end).
+    // Real snooker cue proportions (~1.48 m long, ~9 mm tip tapering smoothly to ~29 mm butt).
     const cueGroup = new THREE.Group();
     const cueLen = 1.48;
-    // Slightly thicker visual proportions so the cue reads clearly from every camera angle
-    const shaftGeo = new THREE.CylinderGeometry(0.0068, 0.0115, cueLen * 0.62, 18);
+    const tipLen = 0.008;
+    const ferruleLen = 0.019;
+    const shaftLen = cueLen * 0.61;
+    const collarLen = 0.024;
+    const buttLen = cueLen - tipLen - ferruleLen - shaftLen - collarLen;
+
+    const tip = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0042, 0.0047, tipLen, 16),
+      new THREE.MeshStandardMaterial({ color: '#2563eb', roughness: 0.88 })
+    );
+    tip.rotation.z = -Math.PI / 2;
+    tip.position.x = -tipLen * 0.5;
+    cueGroup.add(tip);
+
+    const ferrule = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0047, 0.0049, ferruleLen, 16),
+      brassMat
+    );
+    ferrule.rotation.z = -Math.PI / 2;
+    ferrule.position.x = -(tipLen + ferruleLen * 0.5);
+    cueGroup.add(ferrule);
+
+    const shaftGeo = new THREE.CylinderGeometry(0.0049, 0.0078, shaftLen, 18);
     const shaftMat = new THREE.MeshStandardMaterial({
-      color: '#eed6a7',
+      color: '#efd8aa',
       roughness: 0.28,
       metalness: 0.04,
       emissive: '#3d2e16',
       emissiveIntensity: 0.14,
     });
     const shaft = new THREE.Mesh(shaftGeo, shaftMat);
-    shaft.rotation.z = Math.PI / 2;
-    shaft.position.x = -cueLen * 0.31;
+    shaft.rotation.z = -Math.PI / 2;
+    shaft.position.x = -(tipLen + ferruleLen + shaftLen * 0.5);
     shaft.castShadow = true;
     cueGroup.add(shaft);
 
     const jointCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0118, 0.0118, 0.025, 16),
+      new THREE.CylinderGeometry(0.0079, 0.0081, collarLen, 16),
       brassMat
     );
-    jointCollar.rotation.z = Math.PI / 2;
-    jointCollar.position.x = -cueLen * 0.62;
+    jointCollar.rotation.z = -Math.PI / 2;
+    jointCollar.position.x = -(tipLen + ferruleLen + shaftLen + collarLen * 0.5);
     cueGroup.add(jointCollar);
 
-    const buttGeo = new THREE.CylinderGeometry(0.0118, 0.0185, cueLen * 0.38, 18);
+    const buttGeo = new THREE.CylinderGeometry(0.0081, 0.0145, buttLen, 18);
     const buttMat = new THREE.MeshStandardMaterial({
       color: '#2d140c',
       roughness: 0.22,
       metalness: 0.12,
     });
     const butt = new THREE.Mesh(buttGeo, buttMat);
-    butt.rotation.z = Math.PI / 2;
-    butt.position.x = -cueLen * 0.62 - cueLen * 0.19;
+    butt.rotation.z = -Math.PI / 2;
+    butt.position.x = -(tipLen + ferruleLen + shaftLen + collarLen + buttLen * 0.5);
     butt.castShadow = true;
     cueGroup.add(butt);
-
-    const ferrule = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0068, 0.007, 0.018, 16),
-      brassMat
-    );
-    ferrule.rotation.z = Math.PI / 2;
-    ferrule.position.x = -0.009;
-    cueGroup.add(ferrule);
-
-    const tip = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0062, 0.0068, 0.009, 14),
-      new THREE.MeshStandardMaterial({ color: '#2563eb', roughness: 0.88 })
-    );
-    tip.rotation.z = Math.PI / 2;
-    tip.position.x = 0.002;
-    cueGroup.add(tip);
 
     const cuePivot = new THREE.Group();
     const cueElevPivot = new THREE.Group();
@@ -1141,11 +1149,9 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     let lastPinchDist: number | null = null;
     let lastSeenResetToken = propsRef.current.camResetToken;
     let wasSimulating = false;
-    let trackedObjId: string | null = null;
-    let trackedObjPottedAt: number | null = null;
-    const trackedLastPos = new THREE.Vector3(0, 0, 0);
-    const shotAnchorDir = new THREE.Vector3(1, 0, 0); // locked shot line direction at strike start
-    const shotCamFromDir = new THREE.Vector3(0, 0, 1); // locked elevated broadcast vantage side per shot
+    const shotLockedPos = new THREE.Vector3(0, 2.52, 3.05);
+    const shotLockedLook = new THREE.Vector3(0, 0.02, 0);
+    let shotUsesFixedCamera = false;
     let lastTapTime = 0;
     let labelClearTimer: number | null = null;
 
@@ -1399,12 +1405,12 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         cueElevPivot.rotation.z = (sIn.elevationDeg * Math.PI) / 180;
 
         // Pull back smoothly in real time with the player's cue drag!
-        let pullback = BALL_RADIUS + 0.02 + livePull * 0.44;
+        let pullback = BALL_RADIUS + 0.012 + livePull * 0.44;
         if (strikeAnim.active) {
           const t = (now - strikeAnim.startTime) / 150;
           if (t < 1) {
             // Fast realistic follow-through forward strike!
-            pullback = BALL_RADIUS + 0.02 + (1 - t) * (0.12 + strikeAnim.power * 0.34) - t * 0.08;
+            pullback = BALL_RADIUS + 0.012 + (1 - t) * (0.10 + strikeAnim.power * 0.34) - t * 0.06;
           } else {
             strikeAnim.active = false;
           }
@@ -1475,28 +1481,150 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         (postCueStub.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.2 : 0.65;
       }
 
-      // Detect shot start / end for calm wide Crucible broadcast post-shot camera
+      // Helper: resolve current object ball + target pocket along aim line (shared by BEST view & peek)
+      const resolveAimTargetPocket = (
+        cueBall: BallState,
+        dirX: number,
+        dirZ: number
+      ): { objPt: { x: number; z: number } | null; targetPocket: { x: number; z: number } | null } => {
+        let objPt: { x: number; z: number } | null = null;
+        let objDirX = dirX;
+        let objDirZ = dirZ;
+
+        if (pred.objectPath.length >= 2) {
+          const p0 = pred.objectPath[0];
+          const pN = pred.objectPath[pred.objectPath.length - 1];
+          const dLen = Math.hypot(pN.x - p0.x, pN.z - p0.z);
+          if (dLen > 1e-4) {
+            objPt = { x: p0.x, z: p0.z };
+            objDirX = (pN.x - p0.x) / dLen;
+            objDirZ = (pN.z - p0.z) / dLen;
+          }
+        } else {
+          let nearestT = Infinity;
+          const diam = BALL_RADIUS * 2;
+          for (const b of balls) {
+            if (b.color === 'cue' || b.potted) continue;
+            const cx = b.x - cueBall.x;
+            const cz = b.z - cueBall.z;
+            const proj = cx * dirX + cz * dirZ;
+            if (proj <= 0.05) continue;
+            const perpSq = cx * cx + cz * cz - proj * proj;
+            if (perpSq < (diam * 1.05) * (diam * 1.05)) {
+              const thc = Math.sqrt(Math.max(0, diam * diam - Math.min(perpSq, diam * diam)));
+              const tHit = proj - thc;
+              if (tHit > 0.01 && tHit < nearestT) {
+                nearestT = tHit;
+                const hx = cueBall.x + dirX * tHit;
+                const hz = cueBall.z + dirZ * tHit;
+                const ndLen = Math.hypot(b.x - hx, b.z - hz) || 1;
+                objPt = { x: b.x, z: b.z };
+                objDirX = (b.x - hx) / ndLen;
+                objDirZ = (b.z - hz) / ndLen;
+              }
+            }
+          }
+        }
+
+        if (!objPt) return { objPt: null, targetPocket: null };
+
+        // Pick best aligned pocket along object-ball path, rejecting impossible narrow entry angles
+        let bestPkt: { x: number; z: number } | null = null;
+        let bestScore = Infinity;
+        for (const p of POCKETS) {
+          const dx = p.x - objPt.x;
+          const dz = p.z - objPt.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.05) continue;
+          const dot = dx * objDirX + dz * objDirZ;
+          if (dot <= 0.04) continue;
+          const ux = dx / dist;
+          const uz = dz / dist;
+          const cosRay = dot / dist;
+          if (cosRay < 0.35) continue;
+          const entryCos = p.isMiddle
+            ? Math.abs(uz)
+            : (ux * Math.sign(p.x) + uz * Math.sign(p.z)) * Math.SQRT1_2;
+          if (entryCos < (p.isMiddle ? 0.56 : 0.52)) continue;
+          const perp = Math.abs(dx * -objDirZ + dz * objDirX);
+          const score = perp + dist * 0.06;
+          if (score < bestScore) {
+            bestScore = score;
+            bestPkt = { x: p.x, z: p.z };
+          }
+        }
+        return { objPt, targetPocket: bestPkt };
+      };
+
+      // Detect shot start / end for calm, stationary Crucible broadcast post-shot camera
       const simNow = Boolean(propsRef.current.isSimulating);
       if (simNow && !wasSimulating) {
-        trackedObjId = null;
-        trackedObjPottedAt = null;
-        // Lock camera direction & broadcast side ONCE per shot so the camera never spins dizzyingly!
-        shotAnchorDir.set(Math.cos(sIn.aimAngle), 0, Math.sin(sIn.aimAngle));
-        if (camera.aspect >= 0.95) {
-          // Landscape (desktop/tablet): side broadcast frames the 3.57m table horizontally across the wide screen
-          const sideZ =
-            Math.abs(shotAnchorDir.z) > 0.25
-              ? shotAnchorDir.z > 0
-                ? -1
-                : 1
-              : cue && cue.z < -0.05
-              ? -1
-              : 1;
-          shotCamFromDir.set(0, 0, sideZ);
+        if (cMode === 'OVERHEAD' || cMode === 'FREE') {
+          // Stay completely still in the player's chosen Top / Look view
+          shotUsesFixedCamera = false;
         } else {
-          // Portrait mobile: end broadcast aligns the 3.57m length vertically up the tall phone screen!
-          const endX = shotAnchorDir.x >= 0 ? -1 : 1;
-          shotCamFromDir.set(endX, 0, 0);
+          shotUsesFixedCamera = true;
+          const tableCorners = [
+            { x: -TABLE_HALF_LEN - 0.10, z: -TABLE_HALF_WID - 0.10 },
+            { x: TABLE_HALF_LEN + 0.10, z: TABLE_HALF_WID + 0.10 },
+            { x: -TABLE_HALF_LEN - 0.10, z: TABLE_HALF_WID + 0.10 },
+            { x: TABLE_HALF_LEN + 0.10, z: -TABLE_HALF_WID - 0.10 },
+          ];
+          const vTan = Math.tan((camera.fov * Math.PI) / 360);
+          const hTan = vTan * camera.aspect;
+          const computeRoomFit = (fromX: number, fromZ: number) => {
+            const fl = Math.hypot(fromX, fromZ) || 1;
+            const vx = fromX / fl;
+            const vz = fromZ / fl;
+            let best = { px: vx * 3.1, py: 2.55, pz: vz * 3.1, score: 99 };
+            for (let elev = 44; elev <= 84; elev += 3) {
+              const eRad = (elev * Math.PI) / 180;
+              const cosE = Math.cos(eRad);
+              const sinE = Math.sin(eRad);
+              for (let dist = 2.6; dist <= 5.6; dist += 0.18) {
+                const px = Math.max(-4.52, Math.min(4.52, vx * dist * cosE));
+                const pz = Math.max(-3.32, Math.min(3.32, vz * dist * cosE));
+                const py = Math.max(1.5, Math.min(2.58, 0.02 + dist * sinE));
+                let fx = -px;
+                let fy = 0.02 - py;
+                let fz = -pz;
+                const fLen = Math.hypot(fx, fy, fz) || 1;
+                fx /= fLen; fy /= fLen; fz /= fLen;
+                let rx = -fz; let rz = fx;
+                const rLen = Math.hypot(rx, rz) || 1;
+                rx /= rLen; rz /= rLen;
+                const ux = -rz * fy; const uy = rz * fx - rx * fz; const uz = rx * fy;
+                let mx = 0; let my = 0;
+                for (let k = 0; k < tableCorners.length; k++) {
+                  const dx = tableCorners[k].x - px;
+                  const dy = -py;
+                  const dz = tableCorners[k].z - pz;
+                  const depth = dx * fx + dy * fy + dz * fz;
+                  if (depth <= 0.1) { mx = 9; my = 9; break; }
+                  mx = Math.max(mx, Math.abs((dx * rx + dz * rz) / (depth * hTan)));
+                  my = Math.max(my, Math.abs((dx * ux + dy * uy + dz * uz) / (depth * vTan)));
+                }
+                if (mx <= 0.88 && my <= 0.82) return { px, py, pz };
+                const worst = Math.max(mx / 0.88, my / 0.82);
+                if (worst < best.score) best = { px, py, pz, score: worst };
+              }
+            }
+            return { px: best.px, py: best.py, pz: best.pz };
+          };
+
+          if (camera.aspect >= 0.95) {
+            // Landscape: high calm broadcast on the SAME side of the table the camera is already on
+            const sideZ = Math.abs(camPos.z) > 0.12 ? (camPos.z >= 0 ? 1 : -1) : 1;
+            const endBias = Math.max(-0.35, Math.min(0.35, camPos.x * 0.18));
+            const fit = computeRoomFit(endBias, sideZ);
+            shotLockedPos.set(fit.px, fit.py, fit.pz);
+          } else {
+            // Portrait phone: elevated end-on view from the player's own end (zero sideways spin!)
+            const endX = camPos.x <= 0 ? -1 : 1;
+            const fit = computeRoomFit(endX, 0);
+            shotLockedPos.set(fit.px, fit.py, fit.pz);
+          }
+          shotLockedLook.set(0, 0.02, 0);
         }
       }
       wasSimulating = simNow;
@@ -1650,11 +1778,12 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       }
       prevCamMode = cMode;
 
-      // --- CAMERA FRAMING (Anti-dizziness wide shot camera + pocket-aware downward peek + Free Look!) ---
-      let camLerpPos = 0.11;
-      let camLerpLook = 0.15;
+      // --- CAMERA FRAMING (Stationary anti-dizzy shot view + Original + Top + Best + Free Look) ---
+      let posRate = 7.2;
+      let lookRate = 9.5;
+      let allowAboveCeiling = false;
 
-      if (cMode === 'FREE' && !simNow) {
+      if (cMode === 'FREE') {
         const focusX = cue && !cue.potted ? cue.x * 0.32 : 0;
         const focusZ = cue && !cue.potted ? cue.z * 0.32 : 0;
         const cosP = Math.cos(orbitPitch);
@@ -1664,99 +1793,107 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
           focusZ + Math.sin(orbitYaw) * orbitDist * cosP
         );
         desiredLook.set(focusX, 0.02, focusZ);
-        camLerpPos = interactionMode === 'ORBIT' ? 0.28 : 0.14;
-        camLerpLook = 0.18;
+        posRate = interactionMode === 'ORBIT' ? 18.0 : 8.5;
+        lookRate = 11.0;
       } else if (cMode === 'OVERHEAD') {
-        desiredPos.set(0, 2.58, 0.02);
-        desiredLook.set(0, 0, 0);
-      } else if (simNow) {
-        // Track the primary struck object ball AND keep ALL moving object balls + cue ball in frame!
-        let fastestObj: BallState | null = null;
-        let fastestSpd = 0.05;
-        let movingNonCue = 0;
-        const focusPts: Array<{ x: number; z: number }> = [];
-
-        if (cue && !cue.potted) {
-          focusPts.push({ x: cue.x, z: cue.z });
-        }
-
-        for (const b of balls) {
-          if (b.color === 'cue' || b.potted) continue;
-          const sp = Math.hypot(b.vx, b.vz);
-          if (sp > 0.06) {
-            movingNonCue++;
-            focusPts.push({ x: b.x, z: b.z });
-            if (sp > fastestSpd) {
-              fastestSpd = sp;
-              fastestObj = b;
-            }
-          }
-        }
-        if (!trackedObjId && fastestObj) {
-          trackedObjId = fastestObj.id;
-          trackedLastPos.set(fastestObj.x, 0.02, fastestObj.z);
-        }
-        const trackedBall = trackedObjId ? balls.find((b) => b.id === trackedObjId) : null;
-        if (trackedBall) {
-          if (!trackedBall.potted) {
-            trackedLastPos.set(trackedBall.x, 0.02, trackedBall.z);
-            focusPts.push({ x: trackedBall.x, z: trackedBall.z });
-          } else {
-            if (trackedObjPottedAt === null) trackedObjPottedAt = now;
-            if (now - trackedObjPottedAt < 900) {
-              focusPts.push({ x: trackedLastPos.x, z: trackedLastPos.z });
-            }
-          }
-        }
-
-        // On break/multi-ball scatter (or before any ball moves), calmly show full table + cue ball
-        if (movingNonCue >= 4 || focusPts.length === 0) {
-          focusPts.push(
-            { x: -TABLE_HALF_LEN + 0.06, z: -TABLE_HALF_WID + 0.06 },
-            { x: TABLE_HALF_LEN - 0.06, z: TABLE_HALF_WID - 0.06 },
-            { x: -TABLE_HALF_LEN + 0.06, z: TABLE_HALF_WID - 0.06 },
-            { x: TABLE_HALF_LEN - 0.06, z: -TABLE_HALF_WID + 0.06 }
-          );
+        allowAboveCeiling = true;
+        if (camera.aspect >= 0.95) {
+          // Landscape desktop / iPad: full horizontal table straight overhead
+          const needX = (TABLE_HALF_LEN + 0.16) / Math.max(0.1, hHalfTan);
+          const needZ = (TABLE_HALF_WID + 0.16) / Math.max(0.1, vHalfTan);
+          desiredPos.set(0, Math.max(2.58, needX, needZ), 0.02);
         } else {
-          // Include subtle rail padding around every tracked ball so pockets & cushions remain visible
-          const padPts: Array<{ x: number; z: number }> = [];
-          for (const pt of focusPts) {
-            padPts.push(
-              { x: Math.max(-TABLE_HALF_LEN - 0.08, pt.x - 0.24), z: Math.max(-TABLE_HALF_WID - 0.08, pt.z - 0.24) },
-              { x: Math.min(TABLE_HALF_LEN + 0.08, pt.x + 0.24), z: Math.min(TABLE_HALF_WID + 0.08, pt.z + 0.24) }
-            );
-          }
-          focusPts.push(...padPts);
+          // Portrait phone: rotate table vertically by placing camera slightly along -X
+          const needX = (TABLE_HALF_LEN + 0.16) / Math.max(0.1, vHalfTan);
+          const needZ = (TABLE_HALF_WID + 0.16) / Math.max(0.1, hHalfTan);
+          desiredPos.set(-0.02, Math.max(2.58, needX, needZ), 0);
         }
-
-        // Always keep the shot calm and centered on the exact cue+object bounding box from the locked Crucible vantage
-        const fit = fitPointsInsideRoom(
-          focusPts,
-          shotCamFromDir.x,
-          shotCamFromDir.z,
-          0.84,
-          0.78,
-          camera.aspect >= 0.95 ? 2.85 : 3.65,
-          36,
-          76,
-          2.58
-        );
-        desiredPos.set(fit.px, fit.py, fit.pz);
-        desiredLook.set(fit.lx, 0.02, fit.lz);
-        // Ultra-calm low-speed glide so shots never feel jerky or dizzying!
-        camLerpPos = 0.048;
-        camLerpLook = 0.068;
-      } else if (cMode === 'MASSE' && cue && !cue.potted) {
+        desiredLook.set(0, 0, 0);
+        posRate = 6.5;
+        lookRate = 8.5;
+      } else if (simNow && shotUsesFixedCamera) {
+        // Rock-solid stationary broadcast camera for the entire shot: zero zooming, zero panning, zero dizziness!
+        desiredPos.copy(shotLockedPos);
+        desiredLook.copy(shotLockedLook);
+        posRate = 4.2;
+        lookRate = 5.4;
+      } else if (cMode === 'BEST' && cue && !cue.potted) {
         const dirX = Math.cos(sIn.aimAngle);
         const dirZ = Math.sin(sIn.aimAngle);
-        const sideX = -dirZ;
-        const sideZ = dirX;
-        desiredPos.set(
-          cue.x - dirX * 0.82 + sideX * 0.82,
-          0.56 + (sIn.elevationDeg / 82) * 0.42,
-          cue.z - dirZ * 0.82 + sideZ * 0.82
-        );
-        desiredLook.set(cue.x + dirX * 0.18, 0.12, cue.z + dirZ * 0.18);
+        const elevLift = (sIn.elevationDeg / 82) * 0.56;
+        const { objPt, targetPocket } = resolveAimTargetPocket(cue, dirX, dirZ);
+
+        if (objPt && targetPocket) {
+          const tpx = targetPocket.x - objPt.x;
+          const tpz = targetPocket.z - objPt.z;
+          const tpLen = Math.hypot(tpx, tpz) || 1;
+          const tpNx = tpx / tpLen;
+          const tpNz = tpz / tpLen;
+
+          const cox = objPt.x - cue.x;
+          const coz = objPt.z - cue.z;
+          const coLen = Math.hypot(cox, coz) || 1;
+          const coNx = cox / coLen;
+          const coNz = coz / coLen;
+
+          // Blend viewing axis between cue->object and object->pocket so the shot line AND pocket mouth both read clearly
+          const viewFromX = -(coNx * 0.52 + tpNx * 0.48);
+          const viewFromZ = -(coNz * 0.52 + tpNz * 0.48);
+
+          const framePts: Array<{ x: number; z: number }> = [
+            { x: cue.x, z: cue.z },
+            { x: objPt.x, z: objPt.z },
+            { x: targetPocket.x, z: targetPocket.z },
+            {
+              x: Math.max(-TABLE_HALF_LEN - 0.10, Math.min(TABLE_HALF_LEN + 0.10, targetPocket.x)),
+              z: Math.max(-TABLE_HALF_WID - 0.10, Math.min(TABLE_HALF_WID + 0.10, targetPocket.z)),
+            },
+          ];
+
+          const fit = fitPointsInsideRoom(
+            framePts,
+            viewFromX,
+            viewFromZ,
+            0.80,
+            0.74,
+            1.85,
+            24,
+            58,
+            2.42
+          );
+          desiredPos.set(fit.px, fit.py + elevLift * 0.5, fit.pz);
+          desiredLook.set(fit.lx, 0.02, fit.lz);
+        } else if (objPt) {
+          // Aiming at an object ball with no clear straight pocket (e.g., safety): frame cue + object cleanly
+          const framePts = [
+            { x: cue.x, z: cue.z },
+            { x: objPt.x, z: objPt.z },
+          ];
+          const fit = fitPointsInsideRoom(
+            framePts,
+            -dirX,
+            -dirZ,
+            0.80,
+            0.74,
+            1.75,
+            24,
+            52,
+            2.35
+          );
+          desiredPos.set(fit.px, fit.py + elevLift * 0.5, fit.pz);
+          desiredLook.set(fit.lx, 0.02, fit.lz);
+        } else {
+          // Aiming into open space: comfortable elevated angle behind cue ball
+          const distBack = 1.65 + livePull * 0.22;
+          desiredPos.set(
+            cue.x - dirX * distBack,
+            0.82 + elevLift,
+            cue.z - dirZ * distBack
+          );
+          desiredLook.set(cue.x + dirX * 0.95, 0.02, cue.z + dirZ * 0.95);
+        }
+        posRate = 5.2;
+        lookRate = 6.8;
       } else if (cue && !cue.potted) {
         const dirX = Math.cos(sIn.aimAngle);
         const dirZ = Math.sin(sIn.aimAngle);
@@ -1776,49 +1913,10 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
             desiredPos.set(pos0x, pos0y, pos0z);
             desiredLook.set(look0x, 0.02, look0z);
           } else {
-            // Find the exact target pocket along the object ball path (even for distant >1.65m pots!)
-            let objPt: { x: number; z: number } | null = null;
-            let objDirX = dirX;
-            let objDirZ = dirZ;
-
-            if (pred.objectPath.length >= 2) {
-              const p0 = pred.objectPath[0];
-              const pN = pred.objectPath[pred.objectPath.length - 1];
-              const dLen = Math.hypot(pN.x - p0.x, pN.z - p0.z);
-              if (dLen > 1e-4) {
-                objPt = { x: p0.x, z: p0.z };
-                objDirX = (pN.x - p0.x) / dLen;
-                objDirZ = (pN.z - p0.z) / dLen;
-              }
-            } else {
-              // Ray-check balls beyond MAX_CUE_GUIDE_DIST so long shots still frame the right target pocket
-              let nearestT = Infinity;
-              const diam = BALL_RADIUS * 2;
-              for (const b of balls) {
-                if (b.color === 'cue' || b.potted) continue;
-                const cx = b.x - cue.x;
-                const cz = b.z - cue.z;
-                const proj = cx * dirX + cz * dirZ;
-                if (proj <= 0.05) continue;
-                const perpSq = cx * cx + cz * cz - proj * proj;
-                if (perpSq < (diam * 1.05) * (diam * 1.05)) {
-                  const thc = Math.sqrt(Math.max(0, diam * diam - Math.min(perpSq, diam * diam)));
-                  const tHit = proj - thc;
-                  if (tHit > 0.01 && tHit < nearestT) {
-                    nearestT = tHit;
-                    const hx = cue.x + dirX * tHit;
-                    const hz = cue.z + dirZ * tHit;
-                    const ndLen = Math.hypot(b.x - hx, b.z - hz) || 1;
-                    objPt = { x: b.x, z: b.z };
-                    objDirX = (b.x - hx) / ndLen;
-                    objDirZ = (b.z - hz) / ndLen;
-                  }
-                }
-              }
-            }
-
+            const resolved = resolveAimTargetPocket(cue, dirX, dirZ);
+            const objPt = resolved.objPt;
             const targetPocket =
-              (objPt ? findPocketAlongRay(objPt.x, objPt.z, objDirX, objDirZ, 0.25) : null) ||
+              resolved.targetPocket ||
               findPocketAlongRay(cue.x, cue.z, dirX, dirZ, 0.15) ||
               { x: cue.x + dirX * 1.2, z: cue.z + dirZ * 1.2 };
 
@@ -1826,14 +1924,12 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
               { x: cue.x, z: cue.z },
               ...(objPt ? [objPt] : []),
               { x: targetPocket.x, z: targetPocket.z },
-              // Tiny pocket mouth margin so the open hole sits cleanly inside the screen
               {
                 x: Math.max(-TABLE_HALF_LEN - 0.12, Math.min(TABLE_HALF_LEN + 0.12, targetPocket.x)),
                 z: Math.max(-TABLE_HALF_WID - 0.12, Math.min(TABLE_HALF_WID + 0.12, targetPocket.z)),
               },
             ];
 
-            // Position peek camera behind the cue ball slightly angled across the cut line to reveal the pocket
             const toPktX = targetPocket.x - cue.x;
             const toPktZ = targetPocket.z - cue.z;
             const toPktLen = Math.hypot(toPktX, toPktZ) || 1;
@@ -1862,8 +1958,8 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
               look0z + (fit.lz - look0z) * smoothT
             );
             if (interactionMode === 'CAM_TILT') {
-              camLerpPos = 0.18;
-              camLerpLook = 0.22;
+              posRate = 12.0;
+              lookRate = 15.0;
             }
           }
         } else {
@@ -1888,18 +1984,23 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         desiredLook.set(0.25, 0, 0);
       }
 
-      // Clamp safely inside the snooker hall walls & ceiling so wide views never clip out
+      // Clamp safely inside the snooker hall walls & ceiling (except elevated Top view on portrait phones)
       desiredPos.x = Math.max(-4.52, Math.min(4.52, desiredPos.x));
       desiredPos.z = Math.max(-3.32, Math.min(3.32, desiredPos.z));
-      desiredPos.y = Math.min(2.58, desiredPos.y);
+      if (!allowAboveCeiling) {
+        desiredPos.y = Math.min(2.58, desiredPos.y);
+      }
 
-      camPos.lerp(desiredPos, camLerpPos);
-      camLook.lerp(desiredLook, camLerpLook);
+      const alphaPos = 1 - Math.exp(-posRate * dtSec);
+      const alphaLook = 1 - Math.exp(-lookRate * dtSec);
+      camPos.lerp(desiredPos, alphaPos);
+      camLook.lerp(desiredLook, alphaLook);
       camera.position.copy(camPos);
       camera.lookAt(camLook);
 
-      // Keep hanging emerald canopy shades from obscuring wide elevated or overhead views
+      // Keep hanging emerald canopy shades & ceiling from obscuring wide elevated or overhead views
       canopyGroup.visible = cMode !== 'OVERHEAD' && camPos.y < 1.92;
+      ceiling.visible = camPos.y < 2.66;
 
       renderer.render(scene, camera);
     };

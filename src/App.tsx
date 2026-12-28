@@ -82,6 +82,7 @@ export function App() {
   const [cuePullPower, setCuePullPower] = useState(0);
   const [lastShotPower, setLastShotPower] = useState<number | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>('PLAYER');
+  const [showCameraMenu, setShowCameraMenu] = useState(false);
   const [muted, setMuted] = useState(false);
   const [showSpinPad, setShowSpinPad] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 900 : false
@@ -753,17 +754,29 @@ export function App() {
     setFrame(last.frame);
   };
 
-  const handleCycleCamera = () => {
-    setCameraMode((prev) =>
-      prev === 'PLAYER' ? 'FREE' : prev === 'FREE' ? 'OVERHEAD' : prev === 'OVERHEAD' ? 'MASSE' : 'PLAYER'
-    );
+  const CAMERA_OPTIONS: Array<{ id: CameraMode; label: string; desc: string }> = [
+    { id: 'PLAYER', label: 'Original', desc: 'Behind cue ball' },
+    { id: 'OVERHEAD', label: 'Top View', desc: 'Full overhead table' },
+    { id: 'BEST', label: 'Best View', desc: 'Object ball to pocket' },
+    { id: 'FREE', label: 'Look Around', desc: 'Free 360° orbit' },
+  ];
+
+  const activeCameraLabel =
+    cameraMode === 'PLAYER'
+      ? 'Original'
+      : cameraMode === 'OVERHEAD'
+      ? 'Top'
+      : cameraMode === 'BEST'
+      ? 'Best'
+      : 'Look';
+
+  const handleSelectCamera = (mode: CameraMode) => {
+    setCameraMode(mode);
+    setShowCameraMenu(false);
   };
 
   const handleElevationChange = (deg: number) => {
     setShotInput((prev) => ({ ...prev, elevationDeg: deg }));
-    if (deg >= 25 && cameraMode === 'OVERHEAD') {
-      setCameraMode('MASSE');
-    }
   };
 
   const isLocalTurn =
@@ -943,23 +956,59 @@ export function App() {
               <span className="hidden sm:inline">Spin</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleCycleCamera}
-              className={`h-9 px-2.5 rounded-xl backdrop-blur border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
-                cameraMode === 'FREE'
-                  ? 'bg-sky-500/25 border-sky-400/70 text-sky-100'
-                  : 'bg-[#0c1410]/90 border-white/15 text-[#e7e2d5] hover:border-[#d4af37]/60'
-              }`}
-              title="Switch Camera (Player / Look Around / Overhead / Massé)"
-            >
-              {cameraMode === 'FREE' ? (
-                <Eye className="w-3.5 h-3.5 text-sky-300" />
-              ) : (
-                <Camera className="w-3.5 h-3.5 text-[#d4af37]" />
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowCameraMenu((v) => !v)}
+                className={`h-9 px-2.5 rounded-xl backdrop-blur border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                  cameraMode === 'FREE'
+                    ? 'bg-sky-500/25 border-sky-400/70 text-sky-100'
+                    : cameraMode === 'BEST'
+                    ? 'bg-[#d4af37]/25 border-[#d4af37]/80 text-[#fff4d1]'
+                    : 'bg-[#0c1410]/90 border-white/15 text-[#e7e2d5] hover:border-[#d4af37]/60'
+                }`}
+                title="Camera view options"
+              >
+                {cameraMode === 'FREE' ? (
+                  <Eye className="w-3.5 h-3.5 text-sky-300" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5 text-[#d4af37]" />
+                )}
+                <span>{activeCameraLabel}</span>
+              </button>
+
+              {showCameraMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowCameraMenu(false)}
+                  />
+                  <div className="absolute right-0 mt-1.5 w-48 z-40 rounded-2xl bg-[#0e1712]/96 backdrop-blur-md border border-[#d4af37]/40 shadow-2xl p-1.5 space-y-1">
+                    {CAMERA_OPTIONS.map((opt) => {
+                      const active = cameraMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectCamera(opt.id)}
+                          className={`w-full text-left px-2.5 py-2 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
+                            active
+                              ? 'bg-[#d4af37]/20 border-[#d4af37]/70 text-[#fff4d1]'
+                              : 'border-transparent text-[#d8deda] hover:bg-white/8'
+                          }`}
+                        >
+                          <div className="leading-tight">
+                            <div className="text-xs font-semibold">{opt.label}</div>
+                            <div className="text-[10px] opacity-70 mt-0.5">{opt.desc}</div>
+                          </div>
+                          {active && <Check className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
               )}
-              <span className="hidden sm:inline">{cameraMode === 'FREE' ? 'LOOK' : cameraMode}</span>
-            </button>
+            </div>
 
             <button
               type="button"

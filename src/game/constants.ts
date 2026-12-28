@@ -23,11 +23,14 @@ export const BAULK_X = -TABLE_HALF_LEN + 0.737; // -1.0475
 export const D_RADIUS = 0.292;
 
 // Pocket geometry (shared single source of truth for physics + 3D mesh!)
-export const CORNER_GAP = 0.082; // distance from table corner along each rail to jaw nose
-export const MIDDLE_GAP = 0.066; // half-opening of middle pocket along side rail
+// Calibrated to tight Crucible tournament proportions:
+// - Corner clear knuckle mouth: (0.069 + 0.011) * sqrt(2) - 0.022 = ~91 mm (1.74 balls)
+// - Middle clear knuckle mouth: 2 * (0.055 - 0.011) = 88 mm (1.68 balls straight-on; much tighter at steep angles)
+export const CORNER_GAP = 0.069; // distance from table corner along each rail to jaw nose
+export const MIDDLE_GAP = 0.055; // half-opening of middle pocket along side rail
 export const JAW_KNUCKLE_RADIUS = 0.011;
-export const CORNER_POCKET_RADIUS = 0.068;
-export const MIDDLE_POCKET_RADIUS = 0.064;
+export const CORNER_POCKET_RADIUS = 0.056;
+export const MIDDLE_POCKET_RADIUS = 0.052;
 
 export interface PocketDef {
   id: string;
@@ -38,12 +41,12 @@ export interface PocketDef {
 }
 
 export const POCKETS: PocketDef[] = [
-  { id: 'bl', x: -TABLE_HALF_LEN - 0.024, z: -TABLE_HALF_WID - 0.024, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
-  { id: 'br', x: -TABLE_HALF_LEN - 0.024, z: TABLE_HALF_WID + 0.024, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
-  { id: 'ml', x: 0, z: -TABLE_HALF_WID - 0.038, captureRadius: MIDDLE_POCKET_RADIUS, isMiddle: true },
-  { id: 'mr', x: 0, z: TABLE_HALF_WID + 0.038, captureRadius: MIDDLE_POCKET_RADIUS, isMiddle: true },
-  { id: 'tl', x: TABLE_HALF_LEN + 0.024, z: -TABLE_HALF_WID - 0.024, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
-  { id: 'tr', x: TABLE_HALF_LEN + 0.024, z: TABLE_HALF_WID + 0.024, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
+  { id: 'bl', x: -TABLE_HALF_LEN - 0.020, z: -TABLE_HALF_WID - 0.020, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
+  { id: 'br', x: -TABLE_HALF_LEN - 0.020, z: TABLE_HALF_WID + 0.020, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
+  { id: 'ml', x: 0, z: -TABLE_HALF_WID - 0.034, captureRadius: MIDDLE_POCKET_RADIUS, isMiddle: true },
+  { id: 'mr', x: 0, z: TABLE_HALF_WID + 0.034, captureRadius: MIDDLE_POCKET_RADIUS, isMiddle: true },
+  { id: 'tl', x: TABLE_HALF_LEN + 0.020, z: -TABLE_HALF_WID - 0.020, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
+  { id: 'tr', x: TABLE_HALF_LEN + 0.020, z: TABLE_HALF_WID + 0.020, captureRadius: CORNER_POCKET_RADIUS, isMiddle: false },
 ];
 
 export interface CushionSegment {

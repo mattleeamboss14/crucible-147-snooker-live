@@ -32,6 +32,26 @@ interface RolloutResult {
   cuePotted: boolean;
   targetPotted: boolean;
   legalFirstHit: boolean;
+  cueCushionsBeforeHit: number;
+  targetCushions: number; // cushion bounces by the potted scoring ball (or max potted target ball)
+  scoringCushions: number; // cueCushionsBeforeHit + targetCushions
+}
+
+// Physical pocket entry alignment:
+// - Middle pockets (88 mm clear jaw opening) require ~40°+ off the side rail (|tpnz| >= 0.65),
+//   which naturally rejects nearly-impossible shots like black off the spot into the middle (~0.536).
+// - Corner pockets (91 mm clear jaw opening) allow straight down the rail (0.707) while rejecting
+//   extreme back-of-jaw acute cuts (< 0.62).
+function getPocketEntryCos(pocket: (typeof POCKETS)[number], dirX: number, dirZ: number): number {
+  if (pocket.isMiddle) {
+    return Math.abs(dirZ);
+  }
+  return (dirX * Math.sign(pocket.x) + dirZ * Math.sign(pocket.z)) * Math.SQRT1_2;
+}
+
+function isPlayablePocketAngle(pocket: (typeof POCKETS)[number], dirX: number, dirZ: number): boolean {
+  const minCos = pocket.isMiddle ? 0.65 : 0.62;
+  return getPocketEntryCos(pocket, dirX, dirZ) >= minCos;
 }
 
 export function findBestDPlacementForBot(frame: FrameState): { x: number; z: number } {
@@ -132,7 +152,16 @@ function runQuickRollout(
     shotWasElevated: shot.elevationDeg > 2,
   };
   if (!cue || cue.potted) {
-    return { balls: simBalls, summary, cuePotted: true, targetPotted: false, legalFirstHit: false };
+    return {
+      balls: simBalls,
+      summary,
+      cuePotted: true,
+      targetPotted: false,
+      legalFirstHit: false,
+      cueCushionsBeforeHit: 0,
+      targetCushions: 0,
+      scoringCushions: 0,
+    };
   }
 
   applyCueStrike(cue, shot);
@@ -140,13 +169,62 @@ function runQuickRollout(
   const targetRef = targetId ? simBalls.find((b) => b.id === targetId) ?? null : null;
   let stepsSinceTargetPot = 0;
 
+  let stepIdx = 0;
+  let cueCushionsBeforeHit = 0;
+  const ballCushions = new Map<string, number>();
+  const lastCushionStep = new Map<string, number>();
+  const debounceSteps = Math.max(1, Math.round(0.08 / dt));
+
+  const callbacks = {
+    onCushionCollision: (_speed: number, b: BallState) => {
+      const prevStep = lastCushionStep.get(b.id);
+      if (prevStep !== undefined && stepIdx - prevStep < debounceSteps) return;
+      // Ignore tiny leather jaw-knuckle brushes right inside the pocket opening when counting rail bounces
+      const nearPocketMouth = POCKETS.some(
+        (p) => Math.hypot(b.x - p.x, b.z - p.z) < p.captureRadius * 1.45
+      );
+      if (nearPocketMouth && b.color !== 'cue') return;
+
+      lastCushionStep.set(b.id, stepIdx);
+      if (b.color === 'cue' && summary.firstHitColor === null) {
+        cueCushionsBeforeHit++;
+      } else {
+        ballCushions.set(b.id, (ballCushions.get(b.id) ?? 0) + 1);
+      }
+    },
+  };
+
+  const buildResult = (cuePotted: boolean, targetPotted: boolean, legalFirstHit: boolean): RolloutResult => {
+    let targetCushions = 0;
+    if (targetRef && targetRef.potted) {
+      targetCushions = ballCushions.get(targetRef.id) ?? 0;
+    } else {
+      for (const b of simBalls) {
+        if (b.potted && legalColors.includes(b.color)) {
+          targetCushions = Math.max(targetCushions, ballCushions.get(b.id) ?? 0);
+        }
+      }
+    }
+    return {
+      balls: simBalls,
+      summary,
+      cuePotted,
+      targetPotted,
+      legalFirstHit,
+      cueCushionsBeforeHit,
+      targetCushions,
+      scoringCushions: cueCushionsBeforeHit + targetCushions,
+    };
+  };
+
   for (let s = 0; s < maxSteps; s++) {
-    const moving = stepPhysics(simBalls, dt, summary);
+    stepIdx = s;
+    const moving = stepPhysics(simBalls, dt, summary, callbacks);
     if (earlyAbortOnBadFirstHit && summary.firstHitColor !== null && !legalColors.includes(summary.firstHitColor)) {
-      return { balls: simBalls, summary, cuePotted: summary.cuePotted, targetPotted: false, legalFirstHit: false };
+      return buildResult(summary.cuePotted, false, false);
     }
     if (summary.cuePotted) {
-      return { balls: simBalls, summary, cuePotted: true, targetPotted: false, legalFirstHit: false };
+      return buildResult(true, false, false);
     }
     // Wait until cue ball settles into its true positional zone (or 1.4s standard / 2.6s for Ronnie!)
     if (targetRef && targetRef.potted) {
@@ -166,13 +244,7 @@ function runQuickRollout(
   );
   const legalFirstHit = summary.firstHitColor !== null && legalColors.includes(summary.firstHitColor);
 
-  return {
-    balls: simBalls,
-    summary,
-    cuePotted: summary.cuePotted,
-    targetPotted,
-    legalFirstHit,
-  };
+  return buildResult(summary.cuePotted, targetPotted, legalFirstHit);
 }
 
 /**
@@ -199,6 +271,7 @@ function findDirectPotCandidates(
 
       const tpnx = tpx / tpDist;
       const tpnz = tpz / tpDist;
+      if (!isPlayablePocketAngle(pocket, tpnx, tpnz)) continue;
 
       const ghostX = target.x - tpnx * BALL_DIAMETER;
       const ghostZ = target.z - tpnz * BALL_DIAMETER;
@@ -263,6 +336,7 @@ function findPlantCandidates(
       if (spDist < 0.05 || spDist > 2.2) continue;
       const spnx = spx / spDist;
       const spnz = spz / spDist;
+      if (!isPlayablePocketAngle(pocket, spnx, spnz)) continue;
       const g2x = second.x - spnx * BALL_DIAMETER;
       const g2z = second.z - spnz * BALL_DIAMETER;
 
@@ -461,7 +535,13 @@ function verifyAndRefinePot(
       maxSec,
       true
     );
-    if (fast.legalFirstHit && fast.targetPotted && !fast.cuePotted) {
+    if (
+      fast.legalFirstHit &&
+      fast.targetPotted &&
+      !fast.cuePotted &&
+      fast.cueCushionsBeforeHit === 0 &&
+      fast.scoringCushions <= 1
+    ) {
       // Confirm on exact live 480Hz engine before trusting!
       const exact = runQuickRollout(
         balls,
@@ -472,7 +552,13 @@ function verifyAndRefinePot(
         maxSec + 0.5,
         true
       );
-      if (exact.legalFirstHit && exact.targetPotted && !exact.cuePotted) {
+      if (
+        exact.legalFirstHit &&
+        exact.targetPotted &&
+        !exact.cuePotted &&
+        exact.cueCushionsBeforeHit === 0 &&
+        exact.scoringCushions <= 1
+      ) {
         return { shot, rollout: exact };
       }
     }
@@ -510,7 +596,9 @@ function chooseSelbySafetyShot(
     if (!r.legalFirstHit || r.cuePotted) return;
     if (r.summary.potted.some((c) => !legalColors.includes(c))) return;
     if (r.targetPotted) {
-      scored.push({ shot, score: 180 + labelBonus });
+      if (r.scoringCushions <= 1) {
+        scored.push({ shot, score: 180 + labelBonus });
+      }
       return;
     }
 
@@ -812,6 +900,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
       );
       if (!verified) continue;
 
+      const cushionPenalty = verified.rollout.scoringCushions === 0 ? 0 : 3.2;
       const posScore =
         evaluateNextShotPosition(
           frame,
@@ -820,7 +909,8 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
           true,
           isRonnie
         ) +
-        cand.score * (isRonnie ? 0.35 : 0.45);
+        cand.score * (isRonnie ? 0.35 : 0.45) -
+        cushionPenalty;
       if (!bestChoice || posScore > bestChoice.posScore) {
         bestChoice = { shot: verified.shot, posScore, potQuality: cand.alignment };
       }
