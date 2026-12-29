@@ -6,8 +6,11 @@ import {
   Eye,
   EyeOff,
   GraduationCap,
+  PanelLeftClose,
+  PanelLeftOpen,
   RotateCcw,
   SkipForward,
+  Sparkles,
   Target,
   X,
 } from 'lucide-react';
@@ -26,9 +29,13 @@ interface LearningPanelProps {
   streak: number;
   avgCueTravel: number | null;
   feedback: string | null;
+  suggestedPower?: number;
+  suggestedSpinX?: number;
+  suggestedSpinY?: number;
   onSelectDrill: (id: DrillId) => void;
   onChangeGuideLevel: (level: GuideLevel) => void;
   onSnapIdealAim: () => void;
+  onApplySpinPower?: () => void;
   onRepeatShot: () => void;
   onNextShot: () => void;
 }
@@ -62,6 +69,21 @@ const BallOverlapSvg: React.FC<{ color: string; offset: number; size?: number }>
   );
 };
 
+function formatTipSummary(power?: number, spinX?: number, spinY?: number): string {
+  const parts: string[] = [];
+  const sy = spinY ?? 0;
+  const sx = spinX ?? 0;
+  if (Math.abs(sy) >= 0.05) {
+    parts.push(`${sy > 0 ? '+' : ''}${Math.round(sy * 100)}% ${sy > 0 ? 'top' : 'low'}`);
+  }
+  if (Math.abs(sx) >= 0.05) {
+    parts.push(`${sx > 0 ? '+' : ''}${Math.round(sx * 100)}% ${sx > 0 ? 'R' : 'L'}`);
+  }
+  if (parts.length === 0) parts.push('Center');
+  if (typeof power === 'number') parts.push(`${Math.round(power * 100)}%`);
+  return parts.join(' · ');
+}
+
 export const LearningPanel: React.FC<LearningPanelProps> = ({
   activeDrill,
   stepIndex,
@@ -73,22 +95,59 @@ export const LearningPanel: React.FC<LearningPanelProps> = ({
   streak,
   avgCueTravel,
   feedback,
+  suggestedPower,
+  suggestedSpinX,
+  suggestedSpinY,
   onSelectDrill,
   onChangeGuideLevel,
   onSnapIdealAim,
+  onApplySpinPower,
   onRepeatShot,
   onNextShot,
 }) => {
+  const [collapsed, setCollapsed] = useState(false);
   const [showDrillPicker, setShowDrillPicker] = useState(false);
   const [showCheatSheet, setShowCheatSheet] = useState(false);
+
+  const hasSpinPreset =
+    onApplySpinPower &&
+    (Math.abs(suggestedSpinX ?? 0) >= 0.05 ||
+      Math.abs(suggestedSpinY ?? 0) >= 0.05 ||
+      activeDrill.id === 'SPIN_BREAK_BUILDER' ||
+      activeDrill.id === 'RED_TO_COLOR');
+
+  if (collapsed) {
+    return (
+      <>
+        <div className="pointer-events-none fixed left-2.5 top-[76px] sm:top-[78px] z-20 flex flex-col items-start gap-1.5 max-w-[260px]">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            className="pointer-events-auto inline-flex items-center gap-1.5 bg-[#0c1410]/90 hover:bg-[#14221b]/95 backdrop-blur-md border border-[#d4af37]/45 rounded-full px-3 py-1.5 shadow-xl text-[#fff4d1] text-[11px] font-semibold transition cursor-pointer"
+            title="Show Coach bar (Ghost / Blind / Ideal controls)"
+          >
+            <GraduationCap className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+            <span className="truncate">{activeDrill.shortTitle}</span>
+            <PanelLeftOpen className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+          </button>
+
+          {feedback && (
+            <div className="pointer-events-auto rounded-xl bg-[#0e1913]/92 border border-emerald-400/35 px-2.5 py-1 text-[10px] text-emerald-100 shadow-lg leading-snug">
+              {feedback}
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
       {/* Compact top-left Academy card (sits cleanly beneath scoreboard on mobile & desktop) */}
       <div className="pointer-events-none fixed left-2.5 right-2.5 sm:right-auto sm:w-[320px] top-[76px] sm:top-[78px] z-20 flex flex-col gap-1.5">
         <div className="pointer-events-auto bg-[#0c1410]/92 backdrop-blur-md border border-[#d4af37]/40 rounded-2xl p-2.5 shadow-2xl text-[#f3efe6]">
-          {/* Drill header + picker */}
-          <div className="flex items-center justify-between gap-2 mb-1.5">
+          {/* Drill header + picker + Tips + Hide */}
+          <div className="flex items-center justify-between gap-1.5 mb-1.5">
             <button
               type="button"
               onClick={() => setShowDrillPicker((v) => !v)}
@@ -105,18 +164,50 @@ export const LearningPanel: React.FC<LearningPanelProps> = ({
               <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowCheatSheet(true)}
-              className="px-2 py-0.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-[10px] font-semibold text-[#e7e2d5] flex items-center gap-1 cursor-pointer shrink-0"
-              title="Open aiming & break-building cheat sheet"
-            >
-              <BookOpen className="w-3 h-3 text-[#d4af37]" />
-              <span>Tips</span>
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowCheatSheet(true)}
+                className="px-2 py-0.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-[10px] font-semibold text-[#e7e2d5] flex items-center gap-1 cursor-pointer"
+                title="Open aiming & break-building cheat sheet"
+              >
+                <BookOpen className="w-3 h-3 text-[#d4af37]" />
+                <span>Tips</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDrillPicker(false);
+                  setCollapsed(true);
+                }}
+                className="px-1.5 py-0.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-[10px] font-semibold text-[#c9d3cd] hover:text-white flex items-center gap-1 cursor-pointer"
+                title="Hide left Coach bar for an unobstructed table view"
+              >
+                <PanelLeftClose className="w-3 h-3" />
+                <span>Hide</span>
+              </button>
+            </div>
           </div>
 
           <p className="text-[10px] leading-snug text-[#c8d1cb] mb-2">{drillPrompt}</p>
+
+          {/* Suggested Spin & Power One-Tap Preset */}
+          {hasSpinPreset && (
+            <button
+              type="button"
+              onClick={onApplySpinPower}
+              className="w-full mb-2 px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-100 text-[10px] font-semibold flex items-center justify-between gap-2 transition cursor-pointer"
+              title="Load suggested spin tip and shot power and open the spin pad"
+            >
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="w-3 h-3 text-[#d4af37] shrink-0" />
+                <span>Apply Tip &amp; Power</span>
+              </span>
+              <span className="text-[9.5px] font-bold text-[#fff4d1] tabular-nums">
+                {formatTipSummary(suggestedPower, suggestedSpinX, suggestedSpinY)}
+              </span>
+            </button>
+          )}
 
           {/* Live Real-Life Fractional Aiming Diagram */}
           {analysis && (

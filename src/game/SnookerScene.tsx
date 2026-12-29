@@ -2121,17 +2121,21 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
               z: Math.max(-TABLE_HALF_WID - 0.10, Math.min(TABLE_HALF_WID + 0.10, targetPocket.z)),
             },
           ];
+          const activeZones = propsRef.current.targetZones ?? [];
+          for (const z of activeZones) {
+            framePts.push({ x: z.x, z: z.z });
+          }
 
           const fit = fitPointsInsideRoom(
             framePts,
             viewFromX,
             viewFromZ,
-            0.80,
             0.74,
-            1.85,
-            24,
-            58,
-            2.42
+            0.72,
+            1.88,
+            28,
+            60,
+            2.46
           );
           desiredPos.set(fit.px, fit.py + elevLift * 0.5, fit.pz);
           desiredLook.set(fit.lx, 0.02, fit.lz);

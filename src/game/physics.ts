@@ -459,7 +459,7 @@ export function stepPhysics(
       const d = Math.hypot(dx, dz);
       // Capture inside pocket bowl OR if ball passed beyond the table rail edge near this pocket
       const pastEdge = Math.abs(b.x) > TABLE_HALF_LEN + 0.012 || Math.abs(b.z) > TABLE_HALF_WID + 0.012;
-      if (d < p.captureRadius || (pastEdge && d < p.captureRadius * 1.18)) {
+      if (d < p.captureRadius || (pastEdge && d < p.captureRadius * 1.28)) {
         b.potted = true;
         b.pocketId = p.id;
         b.vx = 0;

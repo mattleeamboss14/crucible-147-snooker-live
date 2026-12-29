@@ -119,6 +119,11 @@ export function App() {
   const [drillTravelSum, setDrillTravelSum] = useState(0);
   const [drillTravelCount, setDrillTravelCount] = useState(0);
   const [drillFeedback, setDrillFeedback] = useState<string | null>(null);
+  const [drillSuggested, setDrillSuggested] = useState<{ power: number; spinX: number; spinY: number }>({
+    power: 0.30,
+    spinX: 0,
+    spinY: 0,
+  });
   const cueTravelRef = useRef(0);
   const prevPhaseRef = useRef(frame.phase);
   const prevPlayerRef = useRef(frame.currentPlayer);
@@ -477,6 +482,11 @@ export function App() {
       setDrillTargetBallId(setup.targetBallId);
       setDrillTargetPocketId(setup.targetPocketId);
       setDrillFeedback(null);
+      setDrillSuggested({
+        power: setup.suggestedPower,
+        spinX: setup.suggestedSpinX ?? 0,
+        spinY: setup.suggestedSpinY ?? 0,
+      });
       if (resetStats) {
         setDrillPotted(0);
         setDrillAttempts(0);
@@ -487,7 +497,7 @@ export function App() {
       setShotInput({
         aimAngle: setup.aimAngle,
         power: setup.suggestedPower,
-        spinX: 0,
+        spinX: setup.suggestedSpinX ?? 0,
         spinY: setup.suggestedSpinY ?? 0,
         elevationDeg: 0,
       });
@@ -502,6 +512,7 @@ export function App() {
     (mode: GameMode, diff: BotDifficulty = selectedBotDiff) => {
       snookerAudio.unlock();
       if (mode === 'LEARNING') {
+        setCameraMode('BEST');
         loadDrill(drillId, 0, true);
         return;
       }
@@ -652,13 +663,20 @@ export function App() {
             setDrillPotted((p) => p + 1);
             setDrillStreak((s) => s + 1);
 
-            if (drillId === 'STUN_SCREW_FOLLOW' && drillZones[0] && restCue && !restCue.potted) {
+            if (
+              (drillId === 'STUN_SCREW_FOLLOW' ||
+                drillId === 'RED_TO_COLOR' ||
+                drillId === 'SPIN_BREAK_BUILDER') &&
+              drillZones[0] &&
+              restCue &&
+              !restCue.potted
+            ) {
               const z = drillZones[0];
               const d = Math.hypot(restCue.x - z.x, restCue.z - z.z);
               if (d <= z.radius) {
-                setDrillFeedback(`Spot-on cue control! Potted & landed right inside the ${z.label ?? 'target zone'} (${cueTravel.toFixed(2)}m).`);
+                setDrillFeedback(`Spot-on position! Potted & landed right inside the ${z.label ?? 'target zone'} (${cueTravel.toFixed(2)}m white travel).`);
               } else {
-                setDrillFeedback(`Great pot! White missed the ${z.label ?? 'zone'} by ${(d - z.radius).toFixed(2)}m — tweak tip height or pace.`);
+                setDrillFeedback(`Great pot! White missed the ${z.label ?? 'zone'} by ${(d - z.radius).toFixed(2)}m — try "Apply Tip & Power" or tweak spin/pace.`);
               }
             } else if (cueTravel <= 0.85) {
               setDrillFeedback(`Clean pot! White moved only ${cueTravel.toFixed(2)}m — Ronnie / Ding level control! Tap Next for the next angle.`);
@@ -1011,11 +1029,23 @@ export function App() {
           streak={drillStreak}
           avgCueTravel={avgCueTravel}
           feedback={drillFeedback}
+          suggestedPower={drillSuggested.power}
+          suggestedSpinX={drillSuggested.spinX}
+          suggestedSpinY={drillSuggested.spinY}
           onSelectDrill={(id) => loadDrill(id, 0, true)}
           onChangeGuideLevel={setGuideLevel}
           onSnapIdealAim={() => {
             if (!aimAnalysis) return;
             setShotInput((prev) => ({ ...prev, aimAngle: aimAnalysis.idealAimAngle }));
+          }}
+          onApplySpinPower={() => {
+            setShotInput((prev) => ({
+              ...prev,
+              power: drillSuggested.power,
+              spinX: drillSuggested.spinX,
+              spinY: drillSuggested.spinY,
+            }));
+            setShowSpinPad(true);
           }}
           onRepeatShot={() => loadDrill(drillId, drillStep, false)}
           onNextShot={() => loadDrill(drillId, drillStep + 1, false)}
@@ -1889,7 +1919,7 @@ export function App() {
                     </span>
                   </div>
                   <div className="text-[11px] text-[#b8cfc2]">
-                    7 real-life drills · Cut angle ladder, ghost ball, blind mode, spin zones &amp; line-up
+                    9 real-life drills · Angle ladder, red→colour, spin &amp; power breaks, ghost &amp; blind mode
                   </div>
                 </div>
               </div>

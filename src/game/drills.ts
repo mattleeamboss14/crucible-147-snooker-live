@@ -16,6 +16,8 @@ export type DrillId =
   | 'STRAIGHT_LINE'
   | 'GHOST_MASTER'
   | 'STUN_SCREW_FOLLOW'
+  | 'RED_TO_COLOR'
+  | 'SPIN_BREAK_BUILDER'
   | 'CLASSIC_LINEUP'
   | 'BLACK_PINK_ZONE'
   | 'SAFETY_BAULK';
@@ -38,6 +40,7 @@ export interface DrillSetup {
   balls: BallState[];
   aimAngle: number;
   suggestedPower: number;
+  suggestedSpinX?: number;
   suggestedSpinY?: number;
   targetZones: TargetZone[];
   prompt: string;
@@ -109,6 +112,32 @@ export const DRILLS: DrillDef[] = [
       'Center/low-center stun leaves on the 90° tangent line. Natural roll/topspin bends forward (~30° rule). Backspin pulls straight back below the tangent line.',
     reference: '30° / 90° Rule vertical-axis drill',
     totalSteps: 3,
+    respotCueOnNext: true,
+    evaluateStop: 'ZONE',
+  },
+  {
+    id: 'RED_TO_COLOR',
+    title: 'Position: Red → Colour',
+    shortTitle: 'Red → Colour',
+    category: 'Break Building',
+    goal: 'Pot the red and land the white in the glowing zone for an easy colour.',
+    coachTip:
+      'Pick where the white needs to finish BEFORE you aim. Use calm speed and small tip adjustments so you leave a natural 15°–30° angle on Black, Pink, Blue or Brown.',
+    reference: 'Pro positional play & colour access drill',
+    totalSteps: 4,
+    respotCueOnNext: true,
+    evaluateStop: 'ZONE',
+  },
+  {
+    id: 'SPIN_BREAK_BUILDER',
+    title: 'Spin & Power Break Builder',
+    shortTitle: 'Break Spin',
+    category: 'Break Building',
+    goal: 'Master dead-weight, stun, screw & running side to build big breaks.',
+    coachTip:
+      'Tap "Tip & Power" to load the coach’s exact spin & speed and see where to hit the white ball. Watch how small side/height changes open up the next ball!',
+    reference: 'Century break spin & pace mastery',
+    totalSteps: 4,
     respotCueOnNext: true,
     evaluateStop: 'ZONE',
   },
@@ -438,9 +467,191 @@ export function buildDrillSetup(drillId: DrillId, stepIndex: number): DrillSetup
     };
   }
 
+  if (drillId === 'RED_TO_COLOR') {
+    const idx = ((stepIndex % 4) + 4) % 4;
+    if (idx === 0) {
+      // Red -> Black (gentle stun-roll behind Black)
+      const ox = 1.22;
+      const oz = 0.40;
+      const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('tr').x, getCornerPocket('tr').z, -20, 0.50);
+      return {
+        balls: [
+          makeBall('cue', 'cue', cuePos.x, cuePos.z),
+          makeBall('red-drill', 'red', ox, oz),
+          makeBall('black', 'black', SPOTS.black.x, SPOTS.black.z),
+        ],
+        aimAngle: cuePos.aimAngle,
+        suggestedPower: 0.32,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.45,
+        targetZones: [{ x: 1.62, z: 0.19, radius: 0.24, color: '#d4af37', label: 'Black Zone' }],
+        prompt: 'Step 1/4 · Red → Black: Low-center stun (-45%, 32% power) holds the white behind Black.',
+        targetBallId: 'red-drill',
+        targetPocketId: 'tr',
+        idealCutDeg: 20,
+      };
+    }
+    if (idx === 1) {
+      // Red -> Pink (calm soft stun into middle)
+      const ox = 0.22;
+      const oz = 0.42;
+      const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('mr').x, getCornerPocket('mr').z, -20, 0.48);
+      return {
+        balls: [
+          makeBall('cue', 'cue', cuePos.x, cuePos.z),
+          makeBall('red-drill', 'red', ox, oz),
+          makeBall('pink', 'pink', SPOTS.pink.x, SPOTS.pink.z),
+        ],
+        aimAngle: cuePos.aimAngle,
+        suggestedPower: 0.22,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.30,
+        targetZones: [{ x: 0.38, z: 0.60, radius: 0.24, color: '#f472b6', label: 'Pink Zone' }],
+        prompt: 'Step 2/4 · Red → Pink: Soft stun (-30%, 22% power) glides neatly onto Pink.',
+        targetBallId: 'red-drill',
+        targetPocketId: 'mr',
+        idealCutDeg: 20,
+      };
+    }
+    if (idx === 2) {
+      // Red -> Blue (short screw back behind Blue)
+      const ox = 0.68;
+      const oz = -0.42;
+      const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('tl').x, getCornerPocket('tl').z, 16, 0.52);
+      return {
+        balls: [
+          makeBall('cue', 'cue', cuePos.x, cuePos.z),
+          makeBall('red-drill', 'red', ox, oz),
+          makeBall('blue', 'blue', SPOTS.blue.x, SPOTS.blue.z),
+        ],
+        aimAngle: cuePos.aimAngle,
+        suggestedPower: 0.36,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.65,
+        targetZones: [{ x: 0.68, z: -0.15, radius: 0.24, color: '#38bdf8', label: 'Blue Zone' }],
+        prompt: 'Step 3/4 · Red → Blue: Backspin draw (-65%, 36% power) pulls back straight onto Blue.',
+        targetBallId: 'red-drill',
+        targetPocketId: 'tl',
+        idealCutDeg: 16,
+      };
+    }
+    // Step 4/4: Baulk Red -> Brown / Yellow
+    const ox = -1.36;
+    const oz = 0.42;
+    const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('br').x, getCornerPocket('br').z, 16, 0.48);
+    return {
+      balls: [
+        makeBall('cue', 'cue', cuePos.x, cuePos.z),
+        makeBall('red-drill', 'red', ox, oz),
+        makeBall('brown', 'brown', SPOTS.brown.x, SPOTS.brown.z),
+        makeBall('yellow', 'yellow', SPOTS.yellow.x, SPOTS.yellow.z),
+      ],
+      aimAngle: cuePos.aimAngle,
+      suggestedPower: 0.34,
+      suggestedSpinX: 0,
+      suggestedSpinY: -0.68,
+      targetZones: [{ x: -1.46, z: 0.22, radius: 0.26, color: '#fbbf24', label: 'Brown/Yellow Zone' }],
+      prompt: 'Step 4/4 · Baulk Red → Colour: Screw softly (-68%, 34% power) for an open shot on Brown or Yellow.',
+      targetBallId: 'red-drill',
+      targetPocketId: 'br',
+      idealCutDeg: 16,
+    };
+  }
+
+  if (drillId === 'SPIN_BREAK_BUILDER') {
+    const idx = ((stepIndex % 4) + 4) % 4;
+    if (idx === 0) {
+      // Dead-weight soft roll (0% spin) onto Black
+      const ox = 1.22;
+      const oz = -0.42;
+      const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('tl').x, getCornerPocket('tl').z, 16, 0.50);
+      return {
+        balls: [
+          makeBall('cue', 'cue', cuePos.x, cuePos.z),
+          makeBall('red-drill', 'red', ox, oz),
+          makeBall('black', 'black', SPOTS.black.x, SPOTS.black.z),
+        ],
+        aimAngle: cuePos.aimAngle,
+        suggestedPower: 0.22,
+        suggestedSpinX: 0,
+        suggestedSpinY: 0,
+        targetZones: [{ x: 1.48, z: -0.35, radius: 0.24, color: '#d4af37', label: 'Dead-Weight Zone' }],
+        prompt: 'Step 1/4 · DEAD-WEIGHT (0% spin, 22% power): Pure calm pace holds a dream angle on Black.',
+        targetBallId: 'red-drill',
+        targetPocketId: 'tl',
+        idealCutDeg: 16,
+      };
+    }
+    if (idx === 1) {
+      // Stun run-across onto Pink line
+      const ox = 0.22;
+      const oz = -0.44;
+      const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('ml').x, getCornerPocket('ml').z, 20, 0.48);
+      return {
+        balls: [
+          makeBall('cue', 'cue', cuePos.x, cuePos.z),
+          makeBall('red-drill', 'red', ox, oz),
+          makeBall('pink', 'pink', SPOTS.pink.x, SPOTS.pink.z),
+        ],
+        aimAngle: cuePos.aimAngle,
+        suggestedPower: 0.24,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.38,
+        targetZones: [{ x: 0.39, z: -0.67, radius: 0.24, color: '#facc15', label: 'Stun Zone' }],
+        prompt: 'Step 2/4 · STUN ACROSS (-38% low, 24% power): Kills overspin to leave a clean angle on Pink.',
+        targetBallId: 'red-drill',
+        targetPocketId: 'ml',
+        idealCutDeg: 20,
+      };
+    }
+    if (idx === 2) {
+      // Power screw back between Black & Pink
+      const ox = 1.28;
+      const oz = 0.44;
+      const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('tr').x, getCornerPocket('tr').z, -8, 0.54);
+      return {
+        balls: [
+          makeBall('cue', 'cue', cuePos.x, cuePos.z),
+          makeBall('red-drill', 'red', ox, oz),
+          makeBall('black', 'black', SPOTS.black.x, SPOTS.black.z),
+          makeBall('pink', 'pink', SPOTS.pink.x, SPOTS.pink.z),
+        ],
+        aimAngle: cuePos.aimAngle,
+        suggestedPower: 0.40,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.78,
+        targetZones: [{ x: 1.19, z: 0.13, radius: 0.26, color: '#38bdf8', label: 'Black/Pink Screw' }],
+        prompt: 'Step 3/4 · SCREW BACK (-78% backspin, 40% power): Draws into the heart of the Black/Pink zone.',
+        targetBallId: 'red-drill',
+        targetPocketId: 'tr',
+        idealCutDeg: 8,
+      };
+    }
+    // Follow + Right Running Side to open up the center/opposite red
+    const ox = 1.24;
+    const oz = 0.48;
+    const cuePos = buildCueAtCutAngle(ox, oz, getCornerPocket('tr').x, getCornerPocket('tr').z, -22, 0.52);
+    return {
+      balls: [
+        makeBall('cue', 'cue', cuePos.x, cuePos.z),
+        makeBall('red-drill', 'red', ox, oz),
+        makeBall('black', 'black', SPOTS.black.x, SPOTS.black.z),
+      ],
+      aimAngle: cuePos.aimAngle,
+      suggestedPower: 0.42,
+      suggestedSpinX: 0.55,
+      suggestedSpinY: 0.65,
+      targetZones: [{ x: 0.16, z: -0.30, radius: 0.26, color: '#22c55e', label: 'Running-Side Zone' }],
+      prompt: 'Step 4/4 · FOLLOW + RUNNING SIDE (+65% top, +55% right, 42% power): Opens the white into center table!',
+      targetBallId: 'red-drill',
+      targetPocketId: 'tr',
+      idealCutDeg: 22,
+    };
+  }
+
   if (drillId === 'CLASSIC_LINEUP') {
     const balls: BallState[] = [
-      makeBall('cue', 'cue', -0.18, 0.28),
+      makeBall('cue', 'cue', 0.90, 0.34),
       makeBall('yellow', 'yellow', SPOTS.yellow.x, SPOTS.yellow.z),
       makeBall('green', 'green', SPOTS.green.x, SPOTS.green.z),
       makeBall('brown', 'brown', SPOTS.brown.x, SPOTS.brown.z),
@@ -464,12 +675,12 @@ export function buildDrillSetup(drillId: DrillId, stepIndex: number): DrillSetup
     }
     return {
       balls,
-      aimAngle: ghostAim(cue.x, cue.z, 0.14, -0.08, getCornerPocket('ml').x, getCornerPocket('ml').z),
+      aimAngle: ghostAim(cue.x, cue.z, 1.08, -0.08, getCornerPocket('tl').x, getCornerPocket('tl').z),
       suggestedPower: 0.30,
-      targetZones: [{ x: 0.78, z: 0, radius: 0.42, color: '#d4af37', label: 'Scoring Zone' }],
+      targetZones: [{ x: 0.96, z: -0.28, radius: 0.44, color: '#d4af37', label: 'Scoring Zone' }],
       prompt: 'Classic Line-Up: Pot Red → Color and keep average white travel under 0.85m!',
-      targetBallId: null,
-      targetPocketId: null,
+      targetBallId: 'red-lu-13',
+      targetPocketId: 'tl',
     };
   }
 
@@ -496,8 +707,8 @@ export function buildDrillSetup(drillId: DrillId, stepIndex: number): DrillSetup
       suggestedPower: 0.26,
       targetZones: [{ x: 1.24, z: 0, radius: 0.46, color: '#d4af37', label: 'Black/Pink Zone' }],
       prompt: 'Stay in the gold Black/Pink triangle with tiny gentle stun & roll moves!',
-      targetBallId: null,
-      targetPocketId: null,
+      targetBallId: 'red-bp-3',
+      targetPocketId: 'tr',
     };
   }
 
