@@ -722,6 +722,17 @@ export function App() {
       const liveFrame = frameRef.current;
       if (liveFrame.mode !== 'BOT' || liveFrame.currentPlayer !== 1 || simActiveRef.current) return;
 
+      // Auto-concede if the bot has fallen behind 2 snookers (needs 3+ snookers),
+      // EXCEPT Mark Selby — "The Jester" never quits and deliberately hunts snookers!
+      const ptsLeft = getPointsRemaining(liveFrame);
+      const botDeficit = liveFrame.scores[0] - liveFrame.scores[1];
+      const botSnookersNeeded =
+        botDeficit > ptsLeft && ptsLeft > 0 ? Math.ceil((botDeficit - ptsLeft) / 4) : 0;
+      if (liveFrame.botDifficulty !== 'SELBY' && botSnookersNeeded > 2) {
+        setFrame((prev) => concedeFrame(prev, 1));
+        return;
+      }
+
       // Auto-resolve foul choice if it somehow landed on the bot
       if (liveFrame.phase === 'FOUL_CHOICE') {
         applyFoulActionInternal(liveFrame.lastFoul?.freeBallAvailable ? 'FREE_BALL' : 'PLAY');

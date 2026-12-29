@@ -9,7 +9,7 @@ import {
   TABLE_HALF_WID,
 } from './constants';
 import { applyCueStrike, clampToD, cloneBalls, hasOverlap, stepPhysics } from './physics';
-import { getLegalTargetColors, isPlayerSnookered } from './rules';
+import { getLegalTargetColors, getPointsRemaining, isPlayerSnookered } from './rules';
 import type { BallColorName, BallState, BotDifficulty, FrameState, ShotInput, ShotSummary } from './types';
 
 interface PotCandidate {
@@ -313,8 +313,8 @@ function findDirectPotCandidates(
       const valueBonus = preferColorValue ? target.value * 0.28 : 0;
       const score = alignment * 3.1 - totalDist * 0.72 - longDistPenalty + valueBonus;
       const basePower = Math.min(
-        0.68,
-        Math.max(0.22, 0.19 + totalDist * 0.088 + (1 - alignment) * 0.14)
+        0.78,
+        Math.max(0.24, 0.22 + totalDist * 0.105 + (1 - alignment) * 0.15)
       );
 
       out.push({
@@ -875,9 +875,21 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
     };
   }
 
-  // --- Mark Selby: textbook safety opening break ---
-  if (difficulty === 'SELBY' && frame.shotCount === 0) {
-    return chooseSelbySafetyShot(frame, cue, legalColors, true);
+  // --- Mark Selby: textbook safety opening break & deliberate snooker-hunting when trailing ---
+  if (difficulty === 'SELBY') {
+    if (frame.shotCount === 0) {
+      return chooseSelbySafetyShot(frame, cue, legalColors, true);
+    }
+    const ptsLeft = getPointsRemaining(frame);
+    const myScore = frame.scores[frame.currentPlayer];
+    const oppScore = frame.scores[frame.currentPlayer === 0 ? 1 : 0];
+    const selbySnookersNeeded =
+      oppScore - myScore > ptsLeft && ptsLeft > 0
+        ? Math.ceil((oppScore - myScore - ptsLeft) / 4)
+        : 0;
+    if (selbySnookersNeeded >= 1) {
+      return chooseSelbySafetyShot(frame, cue, legalColors, true);
+    }
   }
 
   // --- Gather Potting Candidates ---

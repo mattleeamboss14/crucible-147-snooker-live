@@ -15,6 +15,7 @@ import {
   JAW_KNUCKLE_RADIUS,
   MIDDLE_GAP,
   MIDDLE_POCKET_RADIUS,
+  PHYSICS_DT,
   POCKETS,
   SPOTS,
   TABLE_HALF_LEN,
@@ -23,6 +24,7 @@ import {
   TABLE_LENGTH,
   TABLE_WIDTH,
 } from './constants';
+import { applyCueStrike, cloneBalls, stepPhysics } from './physics';
 import type {
   BallColorName,
   BallState,
@@ -30,6 +32,7 @@ import type {
   GuideLevel,
   ShotInput,
   ShotPrediction,
+  ShotSummary,
   TargetZone,
 } from './types';
 
@@ -67,13 +70,21 @@ function createBaizeTexture(): THREE.CanvasTexture {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Fine directional woven wool nap
-  for (let i = 0; i < 24000; i++) {
+  // Rich directional woven wool nap (authentic Strachan No.10 slightly textured baize)
+  for (let i = 0; i < 38000; i++) {
     const x = Math.random() * canvas.width;
     const y = Math.random() * canvas.height;
-    const alpha = Math.random() * 0.05;
-    ctx.fillStyle = Math.random() > 0.45 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha})`;
-    ctx.fillRect(x, y, 2 + Math.random() * 2, 1);
+    const alpha = Math.random() * 0.075;
+    ctx.fillStyle = Math.random() > 0.46 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha})`;
+    ctx.fillRect(x, y, 2 + Math.random() * 3, 1);
+  }
+  // Subtle micro-weave cross grain
+  for (let i = 0; i < 9000; i++) {
+    const x = Math.random() * canvas.width;
+    const y = Math.random() * canvas.height;
+    const alpha = Math.random() * 0.04;
+    ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+    ctx.fillRect(x, y, 1, 2);
   }
 
   const toU = (x: number) => ((x + TABLE_HALF_LEN) / TABLE_LENGTH) * canvas.width;
@@ -649,9 +660,9 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       baizeGeo,
       new THREE.MeshStandardMaterial({
         map: baizeTex,
-        roughness: 0.96,
+        roughness: 0.99,
         metalness: 0.0,
-        envMapIntensity: 0.16,
+        envMapIntensity: 0.10,
       })
     );
     tablePlane.rotation.x = -Math.PI / 2;
@@ -1708,40 +1719,179 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       }
       wasBotTurn = botTurnNow;
 
-      // Track potted non-cue balls during simulation so camera can smoothly pre-focus on the next shot
-      let pottedNonCueNow = 0;
-      for (const b of balls) {
-        if (b.color !== 'cue' && b.potted) pottedNonCueNow++;
-      }
-
+      // Track shot start: pre-simulate exact cue ball + object ball moving paths ONCE and lock camera completely still!
       if (simNow && !wasSimulating) {
-        shotStartPottedCount = pottedNonCueNow;
-        shotPottedAt = null;
-        if (cMode === 'OVERHEAD' || cMode === 'FREE' || botTurnNow) {
+        if (cMode === 'OVERHEAD' || cMode === 'FREE') {
+          // Stay completely frozen in the player's chosen Top / Look view
           shotUsesFixedCamera = false;
         } else {
-          // Stay behind the player's own shot line — just gently lift & pull back slightly (NO 90° whip!)
           shotUsesFixedCamera = true;
-          const dirX = Math.cos(sIn.aimAngle);
-          const dirZ = Math.sin(sIn.aimAngle);
-          const anchorX = cue && !cue.potted ? cue.x : 0;
-          const anchorZ = cue && !cue.potted ? cue.z : 0;
-          shotLockedPos.set(
-            Math.max(-4.45, Math.min(4.45, anchorX - dirX * 2.05)),
-            1.48,
-            Math.max(-3.25, Math.min(3.25, anchorZ - dirZ * 2.05))
-          );
-          shotLockedLook.set(
-            Math.max(-TABLE_HALF_LEN * 0.72, Math.min(TABLE_HALF_LEN * 0.72, anchorX + dirX * 1.15)),
-            0.02,
-            Math.max(-TABLE_HALF_WID * 0.72, Math.min(TABLE_HALF_WID * 0.72, anchorZ + dirZ * 1.15))
-          );
+          const simBalls = cloneBalls(balls);
+          const simCue = simBalls.find((b) => b.color === 'cue');
+          const pathPts: Array<{ x: number; z: number }> = [];
+
+          if (simCue && !simCue.potted) {
+            // Only call applyCueStrike if live shot velocity wasn't already injected onto ballsRef
+            if (Math.hypot(simCue.vx, simCue.vz) < 0.02 && Math.hypot(simCue.wx, simCue.wz) < 0.5) {
+              applyCueStrike(simCue, sIn);
+            }
+            const summary: ShotSummary = {
+              firstHitColor: null,
+              potted: [],
+              cuePotted: false,
+              anyRailAfterContact: false,
+              shotHadSpin: Math.abs(sIn.spinX) > 0.05 || Math.abs(sIn.spinY) > 0.05,
+              shotWasElevated: sIn.elevationDeg > 2,
+            };
+            let firstObjId: string | null = null;
+            const prevFirstHit = { color: null as BallColorName | null };
+            const dt = PHYSICS_DT * 4;
+            const maxSteps = Math.round(4.2 / dt);
+            pathPts.push({ x: simCue.x, z: simCue.z });
+
+            for (let s = 0; s < maxSteps; s++) {
+              const moving = stepPhysics(simBalls, dt, summary, {
+                onBallCollision: (_spd, a, b) => {
+                  if (firstObjId === null) {
+                    if (a.color === 'cue' && b.color !== 'cue') firstObjId = b.id;
+                    else if (b.color === 'cue' && a.color !== 'cue') firstObjId = a.id;
+                  }
+                },
+                onPocket: (ball, pocketId) => {
+                  if (ball.color === 'cue' || ball.id === firstObjId) {
+                    const pk = POCKETS.find((p) => p.id === pocketId);
+                    if (pk) pathPts.push({ x: pk.x, z: pk.z });
+                  }
+                },
+              });
+              prevFirstHit.color = summary.firstHitColor;
+
+              if (s % 4 === 0 || !moving) {
+                if (!simCue.potted) pathPts.push({ x: simCue.x, z: simCue.z });
+                if (firstObjId !== null) {
+                  const obj = simBalls.find((b) => b.id === firstObjId);
+                  if (obj && !obj.potted) pathPts.push({ x: obj.x, z: obj.z });
+                }
+              }
+              if (!moving) break;
+            }
+          }
+
+          if (pathPts.length < 2) {
+            if (cue && !cue.potted) pathPts.push({ x: cue.x, z: cue.z });
+            pathPts.push({
+              x: (cue?.x ?? 0) + Math.cos(sIn.aimAngle) * 1.2,
+              z: (cue?.z ?? 0) + Math.sin(sIn.aimAngle) * 1.2,
+            });
+          }
+
+          // Tight bounding box covering ONLY the cue ball + object ball moving paths (+ small ball/pocket margin)
+          let minX = pathPts[0].x;
+          let maxX = pathPts[0].x;
+          let minZ = pathPts[0].z;
+          let maxZ = pathPts[0].z;
+          for (let i = 1; i < pathPts.length; i++) {
+            if (pathPts[i].x < minX) minX = pathPts[i].x;
+            if (pathPts[i].x > maxX) maxX = pathPts[i].x;
+            if (pathPts[i].z < minZ) minZ = pathPts[i].z;
+            if (pathPts[i].z > maxZ) maxZ = pathPts[i].z;
+          }
+          const pad = 0.16;
+          minX = Math.max(-TABLE_HALF_LEN - 0.10, minX - pad);
+          maxX = Math.min(TABLE_HALF_LEN + 0.10, maxX + pad);
+          minZ = Math.max(-TABLE_HALF_WID - 0.10, minZ - pad);
+          maxZ = Math.min(TABLE_HALF_WID + 0.10, maxZ + pad);
+
+          const cx = (minX + maxX) * 0.5;
+          const cz = (minZ + maxZ) * 0.5;
+          const boxPts = [
+            { x: minX, z: minZ },
+            { x: maxX, z: minZ },
+            { x: minX, z: maxZ },
+            { x: maxX, z: maxZ },
+          ];
+          const spanX = maxX - minX;
+          const spanZ = maxZ - minZ;
+
+          // Orient camera broadside to the path's longer axis on landscape (vertical on portrait)
+          // while staying on the same side the player is already viewing from!
+          let fromX = 0;
+          let fromZ = 1;
+          if (camera.aspect >= 0.95) {
+            if (spanX >= spanZ) {
+              fromX = 0;
+              fromZ = camPos.z >= 0 ? 1 : -1;
+            } else {
+              fromX = camPos.x >= 0 ? 1 : -1;
+              fromZ = 0;
+            }
+          } else {
+            if (spanX >= spanZ) {
+              fromX = camPos.x <= 0 ? -1 : 1;
+              fromZ = 0;
+            } else {
+              fromX = 0;
+              fromZ = camPos.z >= 0 ? 1 : -1;
+            }
+          }
+
+          const vTan = Math.tan((camera.fov * Math.PI) / 360);
+          const hTan = vTan * camera.aspect;
+          const fl = Math.hypot(fromX, fromZ) || 1;
+          const vx = fromX / fl;
+          const vz = fromZ / fl;
+
+          // Find closest, cleanest elevated vantage that fits ONLY the path bounding box (no extra empty table!)
+          let best = { px: cx + vx * 2.2, py: 2.35, pz: cz + vz * 2.2, score: 99 };
+          let foundFit = false;
+          for (let elev = 46; elev <= 84 && !foundFit; elev += 4) {
+            const eRad = (elev * Math.PI) / 180;
+            const cosE = Math.cos(eRad);
+            const sinE = Math.sin(eRad);
+            for (let dist = 1.35; dist <= 5.4; dist += 0.14) {
+              const px = Math.max(-4.52, Math.min(4.52, cx + vx * dist * cosE));
+              const pz = Math.max(-3.32, Math.min(3.32, cz + vz * dist * cosE));
+              const py = Math.max(1.05, Math.min(2.58, 0.02 + dist * sinE));
+              let fx = cx - px;
+              let fy = 0.02 - py;
+              let fz = cz - pz;
+              const fLen = Math.hypot(fx, fy, fz) || 1;
+              fx /= fLen; fy /= fLen; fz /= fLen;
+              let rx = -fz; let rz = fx;
+              const rLen = Math.hypot(rx, rz) || 1;
+              rx /= rLen; rz /= rLen;
+              const ux = -rz * fy; const uy = rz * fx - rx * fz; const uz = rx * fy;
+              let mx = 0; let my = 0;
+              for (let k = 0; k < boxPts.length; k++) {
+                const dx = boxPts[k].x - px;
+                const dy = 0.02 - py;
+                const dz = boxPts[k].z - pz;
+                const depth = dx * fx + dy * fy + dz * fz;
+                if (depth <= 0.1) { mx = 9; my = 9; break; }
+                mx = Math.max(mx, Math.abs((dx * rx + dz * rz) / (depth * hTan)));
+                my = Math.max(my, Math.abs((dx * ux + dy * uy + dz * uz) / (depth * vTan)));
+              }
+              if (mx <= 0.84 && my <= 0.78) {
+                best = { px, py, pz, score: Math.max(mx / 0.84, my / 0.78) };
+                foundFit = true;
+                break;
+              }
+              const worst = Math.max(mx / 0.84, my / 0.78);
+              if (worst < best.score) best = { px, py, pz, score: worst };
+            }
+          }
+
+          shotLockedPos.set(best.px, best.py, best.pz);
+          shotLockedLook.set(cx, 0.02, cz);
+
+          // SNAP immediately so there is ZERO camera movement while watching the shot!
+          camPos.copy(shotLockedPos);
+          camLook.copy(shotLockedLook);
         }
       }
-      if (simNow && pottedNonCueNow > shotStartPottedCount && shotPottedAt === null) {
-        shotPottedAt = now;
-      }
       wasSimulating = simNow;
+      void shotStartPottedCount;
+      void shotPottedAt;
 
       // Reset camera tilt back to crisp Low Aim view whenever a new turn starts
       if (propsRef.current.camResetToken !== lastSeenResetToken) {
@@ -1925,52 +2075,20 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         desiredLook.set(0, 0, 0);
         posRate = 6.5;
         lookRate = 8.5;
+      } else if (simNow && shotUsesFixedCamera) {
+        // 100% motionless shot camera covering only the cue ball & object ball moving paths!
+        desiredPos.copy(shotLockedPos);
+        desiredLook.copy(shotLockedLook);
+        camPos.copy(shotLockedPos);
+        camLook.copy(shotLockedLook);
+        posRate = 999;
+        lookRate = 999;
       } else if (botTurnNow) {
-        // Rock-solid calm overview for the entire bot break — zero dive-down/whip-up between shots!
+        // Calm overview while bot thinks (zero dive-down/whip-up between shots!)
         desiredPos.copy(botLockedPos);
         desiredLook.copy(botLockedLook);
-        posRate = 4.2;
-        lookRate = 5.4;
-      } else if (simNow && shotUsesFixedCamera) {
-        const cueSpeed = cue && !cue.potted ? Math.hypot(cue.vx, cue.vz) : 0;
-        const potSettling =
-          shotPottedAt !== null &&
-          cue &&
-          !cue.potted &&
-          (now - shotPottedAt > 360 || cueSpeed < 0.45);
-
-        if (potSettling && cue) {
-          // Smoothly focus directly on the slowing cue ball & nearest remaining ball so the camera is
-          // already lined up for the next shot the moment the ball drops!
-          let nearestBall: BallState | null = null;
-          let nearestDist = Infinity;
-          for (const b of balls) {
-            if (b.color === 'cue' || b.potted) continue;
-            const d = Math.hypot(b.x - cue.x, b.z - cue.z);
-            if (d < nearestDist) {
-              nearestDist = d;
-              nearestBall = b;
-            }
-          }
-          if (nearestBall) {
-            const ang = Math.atan2(nearestBall.z - cue.z, nearestBall.x - cue.x);
-            const dx = Math.cos(ang);
-            const dz = Math.sin(ang);
-            desiredPos.set(cue.x - dx * 1.48, 0.62, cue.z - dz * 1.48);
-            desiredLook.set(cue.x + dx * 0.85, 0.02, cue.z + dz * 0.85);
-          } else {
-            desiredPos.copy(shotLockedPos);
-            desiredLook.set(cue.x, 0.02, cue.z);
-          }
-          posRate = 3.8;
-          lookRate = 5.0;
-        } else {
-          // Calm rear-elevated view along the player's own aiming line (zero 90° whip!)
-          desiredPos.copy(shotLockedPos);
-          desiredLook.copy(shotLockedLook);
-          posRate = 4.8;
-          lookRate = 6.0;
-        }
+        posRate = 4.5;
+        lookRate = 5.8;
       } else if (cMode === 'BEST' && cue && !cue.potted) {
         const dirX = Math.cos(sIn.aimAngle);
         const dirZ = Math.sin(sIn.aimAngle);
