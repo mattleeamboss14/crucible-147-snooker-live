@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crucible-147-v5';
+const CACHE_NAME = 'crucible-147-v6';
 
 const APP_SHELL = [
   './',

@@ -9,6 +9,7 @@ import {
   Link2,
   Move,
   RotateCw,
+  Share2,
   ShieldAlert,
   SlidersHorizontal,
   Trophy,
@@ -46,6 +47,7 @@ import {
   type NetMessage,
   type NetRole,
   type NetStatus,
+  type NetTransport,
 } from './game/multiplayer';
 import { applyCueStrike, clampToD, hasOverlap, predictShot, stepPhysics } from './game/physics';
 import {
@@ -147,9 +149,12 @@ export function App() {
   const [netRole, setNetRole] = useState<NetRole>(null);
   const [netStatus, setNetStatus] = useState<NetStatus>('DISCONNECTED');
   const [netDetail, setNetDetail] = useState('');
+  const [netTransport, setNetTransport] = useState<NetTransport>(null);
   const [copiedKey, setCopiedKey] = useState<'CODE' | 'LINK' | null>(null);
 
   const mpRef = useRef<SnookerMultiplayer | null>(null);
+  const pendingSyncRef = useRef<FrameState | null>(null);
+  const lastPlaceCueSendRef = useRef(0);
   const frameRef = useRef<FrameState>(frame);
   frameRef.current = frame;
 
@@ -243,7 +248,13 @@ export function App() {
       if (sourceFrame.mode === 'ONLINE_1V1') {
         const localIdx: 0 | 1 = netRole === 'HOST' ? 0 : 1;
         if (sourceFrame.currentPlayer !== localIdx) return;
-        mpRef.current?.send({ type: 'SHOT', input, byPlayer: localIdx });
+        const cue = ballsRef.current.find((b) => b.color === 'cue');
+        mpRef.current?.send({
+          type: 'SHOT',
+          input,
+          byPlayer: localIdx,
+          cuePos: cue && !cue.potted ? { x: cue.x, z: cue.z } : undefined,
+        });
       }
       setLastShotPower(input.power);
       executeShotInternal(input, sourceFrame);
@@ -338,11 +349,17 @@ export function App() {
     });
   }, []);
 
-  // Setup PeerJS callbacks
+  // Setup Dual-Transport (P2P + WSS Relay) callbacks
   const handleNetMessage = useCallback(
     (msg: NetMessage) => {
       const curr = frameRef.current;
       if (msg.type === 'JOIN' && mpRef.current?.role === 'HOST') {
+        // If match already started (guest retried JOIN because first START raced), re-send current frame without resetting!
+        if (curr.mode === 'ONLINE_1V1' && curr.phase !== 'MENU') {
+          setShowOnlineModal(false);
+          mpRef.current.send({ type: 'START', frame: curr });
+          return;
+        }
         const fresh = createNewFrame(
           'ONLINE_1V1',
           'EASY',
@@ -351,19 +368,33 @@ export function App() {
         );
         ballsRef.current = fresh.balls.map((b) => ({ ...b }));
         simActiveRef.current = false;
+        pendingSyncRef.current = null;
         setShotInput(DEFAULT_SHOT);
         setShowOnlineModal(false);
         setShowConcedeConfirm(false);
         setFrame(fresh);
         mpRef.current.send({ type: 'START', frame: fresh });
       } else if (msg.type === 'START' || msg.type === 'RERACK' || msg.type === 'NEXT_FRAME') {
+        // Ignore duplicate START once guest is already playing/simulating the same frame
+        if (msg.type === 'START' && curr.mode === 'ONLINE_1V1' && curr.phase !== 'MENU' && curr.frameNumber === msg.frame.frameNumber) {
+          setShowOnlineModal(false);
+          return;
+        }
         ballsRef.current = msg.frame.balls.map((b) => ({ ...b }));
         simActiveRef.current = false;
+        pendingSyncRef.current = null;
         setShotInput(DEFAULT_SHOT);
         setShowOnlineModal(false);
         setShowConcedeConfirm(false);
         setFrame(msg.frame);
       } else if (msg.type === 'SHOT') {
+        if (msg.cuePos) {
+          const cue = ballsRef.current.find((b) => b.color === 'cue');
+          if (cue) {
+            cue.x = msg.cuePos.x;
+            cue.z = msg.cuePos.z;
+          }
+        }
         setShotInput(msg.input);
         executeShotInternal(msg.input, curr);
       } else if (msg.type === 'PLACE_CUE') {
@@ -373,9 +404,13 @@ export function App() {
       } else if (msg.type === 'CONCEDE') {
         setShowConcedeConfirm(false);
         simActiveRef.current = false;
+        pendingSyncRef.current = null;
         setFrame((prev) => concedeFrame(prev, msg.byPlayer));
       } else if (msg.type === 'SYNC_FRAME') {
-        if (!simActiveRef.current) {
+        if (simActiveRef.current) {
+          pendingSyncRef.current = msg.frame;
+        } else {
+          pendingSyncRef.current = null;
           ballsRef.current = msg.frame.balls.map((b) => ({ ...b }));
           setFrame(msg.frame);
         }
@@ -384,16 +419,19 @@ export function App() {
     [playerName, matchBestOf, matchToWin, executeShotInternal, placeCueBallInternal, applyFoulActionInternal]
   );
 
-  // Store latest message handler in ref so PeerJS instance never goes stale
+  // Store latest message handler in ref so multiplayer instance never goes stale
   const netMsgHandlerRef = useRef(handleNetMessage);
   netMsgHandlerRef.current = handleNetMessage;
 
   const ensureMultiplayer = useCallback(() => {
     if (!mpRef.current) {
       mpRef.current = new SnookerMultiplayer({
-        onStatusChange: (status, detail) => {
+        onStatusChange: (status, detail, transport) => {
           setNetStatus(status);
           setNetDetail(detail || '');
+          if (transport !== undefined) {
+            setNetTransport(transport);
+          }
         },
         onMessage: (msg) => netMsgHandlerRef.current(msg),
         onPeerConnected: () => {
@@ -429,6 +467,7 @@ export function App() {
     const code = mp.hostRoom();
     setRoomCode(code);
     setNetRole('HOST');
+    setNetTransport(null);
   };
 
   const handleJoinRoom = () => {
@@ -436,13 +475,16 @@ export function App() {
     const mp = ensureMultiplayer();
     setNetRole('GUEST');
     setRoomCode(joinCode.toUpperCase());
+    setNetTransport(null);
     mp.joinRoom(joinCode, playerName);
   };
 
   const handleLeaveRoom = () => {
     mpRef.current?.destroy();
+    pendingSyncRef.current = null;
     setNetStatus('DISCONNECTED');
     setNetDetail('');
+    setNetTransport(null);
     setRoomCode(null);
     setNetRole(null);
   };
@@ -450,13 +492,48 @@ export function App() {
   const handleCopy = async (kind: 'CODE' | 'LINK') => {
     if (!roomCode) return;
     const text = kind === 'CODE' ? roomCode : buildInviteUrl(roomCode);
+    let copied = false;
     try {
       await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // Fallback for iOS Safari / in-app browsers (WhatsApp, WeChat)
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setCopiedKey(kind);
       window.setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      // ignore clipboard denial
     }
+  };
+
+  const handleShareInvite = async () => {
+    if (!roomCode) return;
+    const url = buildInviteUrl(roomCode);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Crucible 147 Snooker Match',
+          text: `Join my snooker room! Code: ${roomCode}`,
+          url,
+        });
+        return;
+      } catch {
+        // User cancelled or share unsupported — fall back to copy
+      }
+    }
+    await handleCopy('LINK');
   };
 
   const loadDrill = useCallback(
@@ -704,8 +781,15 @@ export function App() {
           };
           const resolved = resolveShot(snapshot, simSummaryRef.current);
           // Host acts as authoritative state sync in Online 1v1 so balls never drift
-          if (resolved.mode === 'ONLINE_1V1' && mpRef.current?.role === 'HOST') {
-            mpRef.current.send({ type: 'SYNC_FRAME', frame: resolved });
+          if (resolved.mode === 'ONLINE_1V1') {
+            if (mpRef.current?.role === 'HOST') {
+              mpRef.current.send({ type: 'SYNC_FRAME', frame: resolved });
+            } else if (pendingSyncRef.current) {
+              const synced = pendingSyncRef.current;
+              pendingSyncRef.current = null;
+              ballsRef.current = synced.balls.map((b) => ({ ...b }));
+              return synced;
+            }
           }
           return resolved;
         });
@@ -904,7 +988,11 @@ export function App() {
       if (curr.mode === 'ONLINE_1V1') {
         const localIdx: 0 | 1 = netRole === 'HOST' ? 0 : 1;
         if (curr.currentPlayer !== localIdx || curr.phase !== 'BALL_IN_HAND') return;
-        mpRef.current?.send({ type: 'PLACE_CUE', x, z, byPlayer: localIdx });
+        const now = performance.now();
+        if (now - lastPlaceCueSendRef.current >= 80) {
+          lastPlaceCueSendRef.current = now;
+          mpRef.current?.send({ type: 'PLACE_CUE', x, z, byPlayer: localIdx });
+        }
       }
       placeCueBallInternal(x, z, freePlacement);
     },
@@ -1146,7 +1234,10 @@ export function App() {
                 title={netDetail || 'Peer-to-peer room status'}
               >
                 {netStatus === 'CONNECTED' ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{roomCode || '1v1'}</span>
+                <span className="hidden sm:inline">
+                  {roomCode || '1v1'}
+                  {netStatus === 'CONNECTED' && netTransport ? ` · ${netTransport === 'P2P' ? 'P2P' : 'Relay'}` : ''}
+                </span>
               </div>
             )}
 
@@ -1595,7 +1686,7 @@ export function App() {
               <h3 className="font-display text-2xl font-bold text-white">Online 1v1 Room</h3>
             </div>
             <p className="text-xs text-[#b7c1ba] mb-4">
-              Free peer-to-peer live match — no account or sign-in needed.
+              Live 1v1 with automatic P2P + Cloud Relay — works across Wi-Fi, 4G/5G &amp; iPads with no sign-in.
             </p>
 
             {/* Display Name */}
@@ -1671,16 +1762,26 @@ export function App() {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => handleCopy('LINK')}
+                    onClick={handleShareInvite}
                     className="flex-1 py-2 rounded-xl bg-[#d4af37] text-[#111713] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
+                    {copiedKey === 'LINK' ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                    {copiedKey === 'LINK' ? 'Link Copied!' : 'Share Invite'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('LINK')}
+                    className="px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    title="Copy invite link"
+                  >
                     {copiedKey === 'LINK' ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-                    {copiedKey === 'LINK' ? 'Link Copied!' : 'Copy Invite Link'}
+                    Link
                   </button>
                   <button
                     type="button"
                     onClick={() => handleCopy('CODE')}
                     className="px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    title="Copy room code"
                   >
                     {copiedKey === 'CODE' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     Code
@@ -1688,6 +1789,11 @@ export function App() {
                 </div>
                 <div className="mt-3 text-[11px] text-emerald-300 animate-pulse">
                   {netDetail || 'Waiting for your friend to join...'}
+                  {netTransport && netStatus === 'WAITING' && (
+                    <span className="ml-1.5 text-[10px] text-[#b7c1ba] font-normal">
+                      ({netTransport === 'P2P' ? 'Direct P2P' : 'Cloud Relay ready'})
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1731,7 +1837,21 @@ export function App() {
                 </div>
 
                 {netStatus === 'CONNECTING' && (
-                  <p className="text-xs text-sky-300 text-center">{netDetail}</p>
+                  <div className="text-center space-y-1">
+                    <p className="text-xs text-sky-300 animate-pulse">{netDetail || 'Connecting...'}</p>
+                    <button
+                      type="button"
+                      onClick={handleLeaveRoom}
+                      className="text-[11px] text-[#9aa89e] hover:text-white underline cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                {netStatus === 'CONNECTED' && (
+                  <p className="text-xs text-emerald-300 text-center">
+                    {netDetail || 'Connected! Starting match...'}
+                  </p>
                 )}
                 {netStatus === 'ERROR' && (
                   <p className="text-xs text-red-400 text-center">{netDetail}</p>
