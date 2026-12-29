@@ -33,7 +33,17 @@ export interface ShotInput {
   elevationDeg: number; // 0 (level cue) .. 85 (steep massé)
 }
 
-export type GameMode = 'PRACTICE' | 'BOT' | 'LOCAL_1V1' | 'ONLINE_1V1';
+export type GameMode = 'PRACTICE' | 'LEARNING' | 'BOT' | 'LOCAL_1V1' | 'ONLINE_1V1';
+export type GuideLevel = 'FULL' | 'GHOST' | 'NONE';
+
+export interface TargetZone {
+  x: number;
+  z: number;
+  radius: number;
+  color: string;
+  label?: string;
+}
+
 export type BotDifficulty = 'EASY' | 'MEDIUM' | 'HARD' | 'RONNIE' | 'SELBY';
 export type CameraMode = 'PLAYER' | 'OVERHEAD' | 'BEST' | 'FREE';
 export type TargetPhase = 'RED' | 'COLOR' | 'COLOR_CLEARANCE' | 'RESPOTTED_BLACK';

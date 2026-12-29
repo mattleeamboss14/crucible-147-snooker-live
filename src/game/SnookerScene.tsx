@@ -23,7 +23,15 @@ import {
   TABLE_LENGTH,
   TABLE_WIDTH,
 } from './constants';
-import type { BallColorName, BallState, CameraMode, ShotInput, ShotPrediction } from './types';
+import type {
+  BallColorName,
+  BallState,
+  CameraMode,
+  GuideLevel,
+  ShotInput,
+  ShotPrediction,
+  TargetZone,
+} from './types';
 
 interface SnookerSceneProps {
   ballsRef: React.MutableRefObject<BallState[]>;
@@ -36,6 +44,9 @@ interface SnookerSceneProps {
   ballInHand: boolean;
   freePlacement: boolean;
   isSimulating?: boolean;
+  isBotTurn?: boolean;
+  guideLevel?: GuideLevel;
+  targetZones?: TargetZone[];
   camResetToken?: number;
   onCameraViewChange?: (label: string | null) => void;
   onAimDrag: (deltaRad: number) => void;
@@ -357,6 +368,9 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
   ballInHand,
   freePlacement,
   isSimulating = false,
+  isBotTurn = false,
+  guideLevel = 'FULL',
+  targetZones,
   camResetToken = 0,
   onCameraViewChange,
   onAimDrag,
@@ -373,6 +387,9 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     ballInHand,
     freePlacement,
     isSimulating,
+    isBotTurn,
+    guideLevel,
+    targetZones,
     camResetToken,
     onCameraViewChange,
     onAimDrag,
@@ -387,6 +404,9 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     ballInHand,
     freePlacement,
     isSimulating,
+    isBotTurn,
+    guideLevel,
+    targetZones,
     camResetToken,
     onCameraViewChange,
     onAimDrag,
@@ -1120,6 +1140,37 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     cueStopRing.visible = false;
     scene.add(cueStopRing);
 
+    // Reusable glowing baize target zone rings for Snooker Academy drills
+    const targetZoneMeshes = Array.from({ length: 4 }, () => {
+      const group = new THREE.Group();
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: '#22c55e',
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#4ade80',
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const fill = new THREE.Mesh(new THREE.CircleGeometry(1, 40), fillMat);
+      fill.rotation.x = -Math.PI / 2;
+      fill.position.y = 0.0026;
+      fill.renderOrder = 2;
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.0, 48), ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.0029;
+      ring.renderOrder = 2;
+      group.add(fill, ring);
+      group.visible = false;
+      scene.add(group);
+      return { group, fillMat, ringMat };
+    });
+
     // Camera smoothing state
     const camPos = new THREE.Vector3(-2.95, 1.05, 0.15);
     const camLook = new THREE.Vector3(0.0, 0.02, 0);
@@ -1149,9 +1200,14 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
     let lastPinchDist: number | null = null;
     let lastSeenResetToken = propsRef.current.camResetToken;
     let wasSimulating = false;
-    const shotLockedPos = new THREE.Vector3(0, 2.52, 3.05);
+    let shotStartPottedCount = 0;
+    let shotPottedAt: number | null = null;
+    const shotLockedPos = new THREE.Vector3(0, 2.32, 2.85);
     const shotLockedLook = new THREE.Vector3(0, 0.02, 0);
     let shotUsesFixedCamera = false;
+    const botLockedPos = new THREE.Vector3(0, 2.32, 2.85);
+    const botLockedLook = new THREE.Vector3(0, 0.02, 0);
+    let wasBotTurn = false;
     let lastTapTime = 0;
     let labelClearTimer: number | null = null;
 
@@ -1418,8 +1474,27 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         cueGroup.position.x = -pullback;
       }
 
-      // Update Compact Snooker Stars-Style Curved Aiming Ribbons
-      const showGuidesNow = showG && !strikeAnim.active && pred.cuePath.length > 1;
+      // Sync glowing target zones on baize (for Snooker Academy drills)
+      const activeZones = propsRef.current.targetZones ?? [];
+      for (let zi = 0; zi < targetZoneMeshes.length; zi++) {
+        const zm = targetZoneMeshes[zi];
+        const zDef = activeZones[zi];
+        if (!zDef) {
+          zm.group.visible = false;
+        } else {
+          zm.group.visible = true;
+          zm.group.position.set(zDef.x, 0, zDef.z);
+          zm.group.scale.setScalar(zDef.radius);
+          zm.fillMat.color.set(zDef.color);
+          zm.ringMat.color.set(zDef.color);
+          zm.ringMat.opacity = 0.62 + Math.sin(now * 0.004 + zi) * 0.14;
+        }
+      }
+
+      // Update Compact Snooker Stars-Style Curved Aiming Ribbons (respects Academy Guide Level)
+      const gLevel = propsRef.current.guideLevel ?? 'FULL';
+      const showGuidesNow =
+        showG && !strikeAnim.active && pred.cuePath.length > 1 && gLevel !== 'NONE';
       if (!showGuidesNow) {
         cueBeam.visible = false;
         cueSpine.visible = false;
@@ -1431,28 +1506,44 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
       } else {
         const isElevated = sIn.elevationDeg > 4;
         const isShort = livePull > 0.05 && !pred.canReachTarget;
-        const beamColor = !pred.isLegalFirstHit
-          ? '#ef4444'
-          : isShort
-          ? '#fbbf24'
-          : isElevated
-          ? '#7dd3fc'
-          : '#f8fafc';
-        (cueBeam.material as THREE.MeshBasicMaterial).color.set(beamColor);
-        (cueBeam.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.24 : 0.34;
-        (cueSpine.material as THREE.MeshBasicMaterial).color.set(
-          !pred.isLegalFirstHit ? '#fca5a5' : isShort ? '#fde68a' : isElevated ? '#e0f2fe' : '#ffffff'
-        );
-        (cueSpine.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.48 : 0.74;
+        const showFullLines = gLevel === 'FULL';
 
-        // Soft ball-width tapered lane matching Snooker Stars screenshot!
-        updateRibbon(cueBeam, pred.cuePath, BALL_RADIUS * 0.92, BALL_RADIUS * 0.56, 0.0042);
-        updateRibbon(cueSpine, pred.cuePath, 0.0036, 0.0028, 0.0048);
+        if (showFullLines) {
+          const beamColor = !pred.isLegalFirstHit
+            ? '#ef4444'
+            : isShort
+            ? '#fbbf24'
+            : isElevated
+            ? '#7dd3fc'
+            : '#f8fafc';
+          (cueBeam.material as THREE.MeshBasicMaterial).color.set(beamColor);
+          (cueBeam.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.24 : 0.34;
+          (cueSpine.material as THREE.MeshBasicMaterial).color.set(
+            !pred.isLegalFirstHit ? '#fca5a5' : isShort ? '#fde68a' : isElevated ? '#e0f2fe' : '#ffffff'
+          );
+          (cueSpine.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.48 : 0.74;
 
-        if (isShort && pred.cueStopPoint) {
-          cueStopRing.visible = true;
-          cueStopRing.position.set(pred.cueStopPoint.x, 0.0056, pred.cueStopPoint.z);
+          updateRibbon(cueBeam, pred.cuePath, BALL_RADIUS * 0.92, BALL_RADIUS * 0.56, 0.0042);
+          updateRibbon(cueSpine, pred.cuePath, 0.0036, 0.0028, 0.0048);
+
+          if (isShort && pred.cueStopPoint) {
+            cueStopRing.visible = true;
+            cueStopRing.position.set(pred.cueStopPoint.x, 0.0056, pred.cueStopPoint.z);
+          } else {
+            cueStopRing.visible = false;
+          }
+          // Short crisp object-ball departure stub (does not touch pocket or bounce off rail!)
+          updateRibbon(objectStub, pred.objectPath, 0.0058, 0.0024, 0.0048);
+          (objectStub.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.25 : 0.85;
+          // Short subtle white-ball departure stub (does not bounce off rail!)
+          updateRibbon(postCueStub, pred.postCuePath, 0.0044, 0.0018, 0.0046);
+          (postCueStub.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.2 : 0.65;
         } else {
+          // GHOST-only training mode: hide laser beams so player trains real sighting!
+          cueBeam.visible = false;
+          cueSpine.visible = false;
+          objectStub.visible = false;
+          postCueStub.visible = false;
           cueStopRing.visible = false;
         }
 
@@ -1472,13 +1563,6 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
           ghostRing.visible = false;
           ghostDot.visible = false;
         }
-
-        // Short crisp object-ball departure stub (does not touch pocket or bounce off rail!)
-        updateRibbon(objectStub, pred.objectPath, 0.0058, 0.0024, 0.0048);
-        (objectStub.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.25 : 0.85;
-        // Short subtle white-ball departure stub (does not bounce off rail!)
-        updateRibbon(postCueStub, pred.postCuePath, 0.0044, 0.0018, 0.0046);
-        (postCueStub.material as THREE.MeshBasicMaterial).opacity = isShort ? 0.2 : 0.65;
       }
 
       // Helper: resolve current object ball + target pocket along aim line (shared by BEST view & peek)
@@ -1556,76 +1640,106 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         return { objPt, targetPocket: bestPkt };
       };
 
-      // Detect shot start / end for calm, stationary Crucible broadcast post-shot camera
+      // Detect shot start / bot visit start for calm, zero-whip camera transitions
       const simNow = Boolean(propsRef.current.isSimulating);
+      const botTurnNow = Boolean(propsRef.current.isBotTurn);
+
+      const computeFullTableView = (fromX: number, fromZ: number) => {
+        const tableCorners = [
+          { x: -TABLE_HALF_LEN - 0.10, z: -TABLE_HALF_WID - 0.10 },
+          { x: TABLE_HALF_LEN + 0.10, z: TABLE_HALF_WID + 0.10 },
+          { x: -TABLE_HALF_LEN - 0.10, z: TABLE_HALF_WID + 0.10 },
+          { x: TABLE_HALF_LEN + 0.10, z: -TABLE_HALF_WID - 0.10 },
+        ];
+        const vTan = Math.tan((camera.fov * Math.PI) / 360);
+        const hTan = vTan * camera.aspect;
+        const fl = Math.hypot(fromX, fromZ) || 1;
+        const vx = fromX / fl;
+        const vz = fromZ / fl;
+        let best = { px: vx * 3.1, py: 2.52, pz: vz * 3.1, score: 99 };
+        for (let elev = 42; elev <= 80; elev += 4) {
+          const eRad = (elev * Math.PI) / 180;
+          const cosE = Math.cos(eRad);
+          const sinE = Math.sin(eRad);
+          for (let dist = 2.6; dist <= 5.6; dist += 0.2) {
+            const px = Math.max(-4.52, Math.min(4.52, vx * dist * cosE));
+            const pz = Math.max(-3.32, Math.min(3.32, vz * dist * cosE));
+            const py = Math.max(1.45, Math.min(2.58, 0.02 + dist * sinE));
+            let fx = -px;
+            let fy = 0.02 - py;
+            let fz = -pz;
+            const fLen = Math.hypot(fx, fy, fz) || 1;
+            fx /= fLen; fy /= fLen; fz /= fLen;
+            let rx = -fz; let rz = fx;
+            const rLen = Math.hypot(rx, rz) || 1;
+            rx /= rLen; rz /= rLen;
+            const ux = -rz * fy; const uy = rz * fx - rx * fz; const uz = rx * fy;
+            let mx = 0; let my = 0;
+            for (let k = 0; k < tableCorners.length; k++) {
+              const dx = tableCorners[k].x - px;
+              const dy = -py;
+              const dz = tableCorners[k].z - pz;
+              const depth = dx * fx + dy * fy + dz * fz;
+              if (depth <= 0.1) { mx = 9; my = 9; break; }
+              mx = Math.max(mx, Math.abs((dx * rx + dz * rz) / (depth * hTan)));
+              my = Math.max(my, Math.abs((dx * ux + dy * uy + dz * uz) / (depth * vTan)));
+            }
+            if (mx <= 0.88 && my <= 0.82) return { px, py, pz };
+            const worst = Math.max(mx / 0.88, my / 0.82);
+            if (worst < best.score) best = { px, py, pz, score: worst };
+          }
+        }
+        return { px: best.px, py: best.py, pz: best.pz };
+      };
+
+      // Lock ONE calm high overview for the entire bot visit (no diving down & whipping up every bot shot!)
+      if (botTurnNow && !wasBotTurn) {
+        if (camera.aspect >= 0.95) {
+          const sideZ = Math.abs(camPos.z) > 0.12 ? (camPos.z >= 0 ? 1 : -1) : 1;
+          const endBias = Math.max(-0.35, Math.min(0.35, camPos.x * 0.16));
+          const fit = computeFullTableView(endBias, sideZ);
+          botLockedPos.set(fit.px, fit.py, fit.pz);
+        } else {
+          const endX = camPos.x <= 0 ? -1 : 1;
+          const fit = computeFullTableView(endX, 0);
+          botLockedPos.set(fit.px, fit.py, fit.pz);
+        }
+        botLockedLook.set(0, 0.02, 0);
+      }
+      wasBotTurn = botTurnNow;
+
+      // Track potted non-cue balls during simulation so camera can smoothly pre-focus on the next shot
+      let pottedNonCueNow = 0;
+      for (const b of balls) {
+        if (b.color !== 'cue' && b.potted) pottedNonCueNow++;
+      }
+
       if (simNow && !wasSimulating) {
-        if (cMode === 'OVERHEAD' || cMode === 'FREE') {
-          // Stay completely still in the player's chosen Top / Look view
+        shotStartPottedCount = pottedNonCueNow;
+        shotPottedAt = null;
+        if (cMode === 'OVERHEAD' || cMode === 'FREE' || botTurnNow) {
           shotUsesFixedCamera = false;
         } else {
+          // Stay behind the player's own shot line — just gently lift & pull back slightly (NO 90° whip!)
           shotUsesFixedCamera = true;
-          const tableCorners = [
-            { x: -TABLE_HALF_LEN - 0.10, z: -TABLE_HALF_WID - 0.10 },
-            { x: TABLE_HALF_LEN + 0.10, z: TABLE_HALF_WID + 0.10 },
-            { x: -TABLE_HALF_LEN - 0.10, z: TABLE_HALF_WID + 0.10 },
-            { x: TABLE_HALF_LEN + 0.10, z: -TABLE_HALF_WID - 0.10 },
-          ];
-          const vTan = Math.tan((camera.fov * Math.PI) / 360);
-          const hTan = vTan * camera.aspect;
-          const computeRoomFit = (fromX: number, fromZ: number) => {
-            const fl = Math.hypot(fromX, fromZ) || 1;
-            const vx = fromX / fl;
-            const vz = fromZ / fl;
-            let best = { px: vx * 3.1, py: 2.55, pz: vz * 3.1, score: 99 };
-            for (let elev = 44; elev <= 84; elev += 3) {
-              const eRad = (elev * Math.PI) / 180;
-              const cosE = Math.cos(eRad);
-              const sinE = Math.sin(eRad);
-              for (let dist = 2.6; dist <= 5.6; dist += 0.18) {
-                const px = Math.max(-4.52, Math.min(4.52, vx * dist * cosE));
-                const pz = Math.max(-3.32, Math.min(3.32, vz * dist * cosE));
-                const py = Math.max(1.5, Math.min(2.58, 0.02 + dist * sinE));
-                let fx = -px;
-                let fy = 0.02 - py;
-                let fz = -pz;
-                const fLen = Math.hypot(fx, fy, fz) || 1;
-                fx /= fLen; fy /= fLen; fz /= fLen;
-                let rx = -fz; let rz = fx;
-                const rLen = Math.hypot(rx, rz) || 1;
-                rx /= rLen; rz /= rLen;
-                const ux = -rz * fy; const uy = rz * fx - rx * fz; const uz = rx * fy;
-                let mx = 0; let my = 0;
-                for (let k = 0; k < tableCorners.length; k++) {
-                  const dx = tableCorners[k].x - px;
-                  const dy = -py;
-                  const dz = tableCorners[k].z - pz;
-                  const depth = dx * fx + dy * fy + dz * fz;
-                  if (depth <= 0.1) { mx = 9; my = 9; break; }
-                  mx = Math.max(mx, Math.abs((dx * rx + dz * rz) / (depth * hTan)));
-                  my = Math.max(my, Math.abs((dx * ux + dy * uy + dz * uz) / (depth * vTan)));
-                }
-                if (mx <= 0.88 && my <= 0.82) return { px, py, pz };
-                const worst = Math.max(mx / 0.88, my / 0.82);
-                if (worst < best.score) best = { px, py, pz, score: worst };
-              }
-            }
-            return { px: best.px, py: best.py, pz: best.pz };
-          };
-
-          if (camera.aspect >= 0.95) {
-            // Landscape: high calm broadcast on the SAME side of the table the camera is already on
-            const sideZ = Math.abs(camPos.z) > 0.12 ? (camPos.z >= 0 ? 1 : -1) : 1;
-            const endBias = Math.max(-0.35, Math.min(0.35, camPos.x * 0.18));
-            const fit = computeRoomFit(endBias, sideZ);
-            shotLockedPos.set(fit.px, fit.py, fit.pz);
-          } else {
-            // Portrait phone: elevated end-on view from the player's own end (zero sideways spin!)
-            const endX = camPos.x <= 0 ? -1 : 1;
-            const fit = computeRoomFit(endX, 0);
-            shotLockedPos.set(fit.px, fit.py, fit.pz);
-          }
-          shotLockedLook.set(0, 0.02, 0);
+          const dirX = Math.cos(sIn.aimAngle);
+          const dirZ = Math.sin(sIn.aimAngle);
+          const anchorX = cue && !cue.potted ? cue.x : 0;
+          const anchorZ = cue && !cue.potted ? cue.z : 0;
+          shotLockedPos.set(
+            Math.max(-4.45, Math.min(4.45, anchorX - dirX * 2.05)),
+            1.48,
+            Math.max(-3.25, Math.min(3.25, anchorZ - dirZ * 2.05))
+          );
+          shotLockedLook.set(
+            Math.max(-TABLE_HALF_LEN * 0.72, Math.min(TABLE_HALF_LEN * 0.72, anchorX + dirX * 1.15)),
+            0.02,
+            Math.max(-TABLE_HALF_WID * 0.72, Math.min(TABLE_HALF_WID * 0.72, anchorZ + dirZ * 1.15))
+          );
         }
+      }
+      if (simNow && pottedNonCueNow > shotStartPottedCount && shotPottedAt === null) {
+        shotPottedAt = now;
       }
       wasSimulating = simNow;
 
@@ -1811,12 +1925,52 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         desiredLook.set(0, 0, 0);
         posRate = 6.5;
         lookRate = 8.5;
-      } else if (simNow && shotUsesFixedCamera) {
-        // Rock-solid stationary broadcast camera for the entire shot: zero zooming, zero panning, zero dizziness!
-        desiredPos.copy(shotLockedPos);
-        desiredLook.copy(shotLockedLook);
+      } else if (botTurnNow) {
+        // Rock-solid calm overview for the entire bot break — zero dive-down/whip-up between shots!
+        desiredPos.copy(botLockedPos);
+        desiredLook.copy(botLockedLook);
         posRate = 4.2;
         lookRate = 5.4;
+      } else if (simNow && shotUsesFixedCamera) {
+        const cueSpeed = cue && !cue.potted ? Math.hypot(cue.vx, cue.vz) : 0;
+        const potSettling =
+          shotPottedAt !== null &&
+          cue &&
+          !cue.potted &&
+          (now - shotPottedAt > 360 || cueSpeed < 0.45);
+
+        if (potSettling && cue) {
+          // Smoothly focus directly on the slowing cue ball & nearest remaining ball so the camera is
+          // already lined up for the next shot the moment the ball drops!
+          let nearestBall: BallState | null = null;
+          let nearestDist = Infinity;
+          for (const b of balls) {
+            if (b.color === 'cue' || b.potted) continue;
+            const d = Math.hypot(b.x - cue.x, b.z - cue.z);
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearestBall = b;
+            }
+          }
+          if (nearestBall) {
+            const ang = Math.atan2(nearestBall.z - cue.z, nearestBall.x - cue.x);
+            const dx = Math.cos(ang);
+            const dz = Math.sin(ang);
+            desiredPos.set(cue.x - dx * 1.48, 0.62, cue.z - dz * 1.48);
+            desiredLook.set(cue.x + dx * 0.85, 0.02, cue.z + dz * 0.85);
+          } else {
+            desiredPos.copy(shotLockedPos);
+            desiredLook.set(cue.x, 0.02, cue.z);
+          }
+          posRate = 3.8;
+          lookRate = 5.0;
+        } else {
+          // Calm rear-elevated view along the player's own aiming line (zero 90° whip!)
+          desiredPos.copy(shotLockedPos);
+          desiredLook.copy(shotLockedLook);
+          posRate = 4.8;
+          lookRate = 6.0;
+        }
       } else if (cMode === 'BEST' && cue && !cue.potted) {
         const dirX = Math.cos(sIn.aimAngle);
         const dirZ = Math.sin(sIn.aimAngle);

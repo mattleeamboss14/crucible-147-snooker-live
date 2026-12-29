@@ -5,6 +5,7 @@ import {
   Copy,
   Eye,
   Flag,
+  GraduationCap,
   Link2,
   Move,
   RotateCw,
@@ -26,11 +27,18 @@ import {
 import { AimWheel } from './components/AimWheel';
 import { CuePowerControl } from './components/CuePowerControl';
 import { InstallAppButton } from './components/InstallAppButton';
+import { LearningPanel } from './components/LearningPanel';
 import { SpinElevationPad } from './components/SpinElevationPad';
 import { SnookerScene } from './game/SnookerScene';
 import { chooseBotShot, findBestDPlacementForBot, getSuggestedAimAngle } from './game/ai';
 import { snookerAudio } from './game/audio';
 import { BALL_HEX, BALL_RADIUS, PHYSICS_DT, TABLE_HALF_LEN, TABLE_HALF_WID } from './game/constants';
+import {
+  analyzeAimFraction,
+  buildDrillSetup,
+  DRILLS,
+  type DrillId,
+} from './game/drills';
 import {
   buildInviteUrl,
   readRoomCodeFromUrl,
@@ -60,9 +68,11 @@ import type {
   CameraMode,
   FrameState,
   GameMode,
+  GuideLevel,
   HistorySnapshot,
   ShotInput,
   ShotSummary,
+  TargetZone,
 } from './game/types';
 
 const DEFAULT_SHOT: ShotInput = {
@@ -96,6 +106,20 @@ export function App() {
   const [matchBestOf, setMatchBestOf] = useState<number>(3);
   const [matchToWin, setMatchToWin] = useState<number>(2);
   const [showConcedeConfirm, setShowConcedeConfirm] = useState(false);
+  const [drillId, setDrillId] = useState<DrillId>('CUT_LADDER');
+  const [drillStep, setDrillStep] = useState(0);
+  const [guideLevel, setGuideLevel] = useState<GuideLevel>('FULL');
+  const [drillZones, setDrillZones] = useState<TargetZone[]>([]);
+  const [drillPrompt, setDrillPrompt] = useState('');
+  const [drillTargetBallId, setDrillTargetBallId] = useState<string | null>(null);
+  const [drillTargetPocketId, setDrillTargetPocketId] = useState<string | null>(null);
+  const [drillPotted, setDrillPotted] = useState(0);
+  const [drillAttempts, setDrillAttempts] = useState(0);
+  const [drillStreak, setDrillStreak] = useState(0);
+  const [drillTravelSum, setDrillTravelSum] = useState(0);
+  const [drillTravelCount, setDrillTravelCount] = useState(0);
+  const [drillFeedback, setDrillFeedback] = useState<string | null>(null);
+  const cueTravelRef = useRef(0);
   const prevPhaseRef = useRef(frame.phase);
   const prevPlayerRef = useRef(frame.currentPlayer);
 
@@ -430,10 +454,60 @@ export function App() {
     }
   };
 
+  const loadDrill = useCallback(
+    (nextDrillId: DrillId, stepIdx: number, resetStats = false) => {
+      snookerAudio.unlock();
+      handleLeaveRoom();
+      const setup = buildDrillSetup(nextDrillId, stepIdx);
+      const fresh = createNewFrame('LEARNING', 'EASY');
+      fresh.balls = setup.balls.map((b) => ({ ...b }));
+      fresh.phase = 'AIMING';
+      fresh.bannerMessage = null;
+      ballsRef.current = fresh.balls.map((b) => ({ ...b }));
+      simActiveRef.current = false;
+      cueTravelRef.current = 0;
+      setHistory([]);
+      setFreePlacement(false);
+      setShowConcedeConfirm(false);
+      setShowOnlineModal(false);
+      setDrillId(nextDrillId);
+      setDrillStep(stepIdx);
+      setDrillZones(setup.targetZones);
+      setDrillPrompt(setup.prompt);
+      setDrillTargetBallId(setup.targetBallId);
+      setDrillTargetPocketId(setup.targetPocketId);
+      setDrillFeedback(null);
+      if (resetStats) {
+        setDrillPotted(0);
+        setDrillAttempts(0);
+        setDrillStreak(0);
+        setDrillTravelSum(0);
+        setDrillTravelCount(0);
+      }
+      setShotInput({
+        aimAngle: setup.aimAngle,
+        power: setup.suggestedPower,
+        spinX: 0,
+        spinY: setup.suggestedSpinY ?? 0,
+        elevationDeg: 0,
+      });
+      setCamResetToken((t) => t + 1);
+      setFrame(fresh);
+    },
+    []
+  );
+
   // Start a fresh match
   const startGame = useCallback(
     (mode: GameMode, diff: BotDifficulty = selectedBotDiff) => {
       snookerAudio.unlock();
+      if (mode === 'LEARNING') {
+        loadDrill(drillId, 0, true);
+        return;
+      }
+      setGuideLevel('FULL');
+      setDrillZones([]);
+      setDrillFeedback(null);
       if (mode === 'ONLINE_1V1') {
         if (mpRef.current?.role === 'HOST') {
           const fresh = createNewFrame('ONLINE_1V1', 'EASY', frameRef.current.playerNames, {
@@ -465,7 +539,7 @@ export function App() {
       setShowOnlineModal(false);
       setFrame(fresh);
     },
-    [selectedBotDiff, matchBestOf, matchToWin]
+    [selectedBotDiff, matchBestOf, matchToWin, drillId, loadDrill]
   );
 
   const handleNextFrame = useCallback(() => {
@@ -503,6 +577,10 @@ export function App() {
     let accumulator = 0;
     let lastBallSound = 0;
     let lastCushionSound = 0;
+    cueTravelRef.current = 0;
+    const initCue = ballsRef.current.find((b) => b.color === 'cue');
+    let prevCueX = initCue?.x ?? 0;
+    let prevCueZ = initCue?.z ?? 0;
 
     const tick = (now: number) => {
       const dtSec = Math.min(0.05, (now - lastTime) / 1000);
@@ -529,12 +607,78 @@ export function App() {
             snookerAudio.playPocketDrop();
           },
         });
+        const liveCue = ballsRef.current.find((b) => b.color === 'cue');
+        if (liveCue && !liveCue.potted) {
+          if (simSummaryRef.current.firstHitColor !== null) {
+            cueTravelRef.current += Math.hypot(liveCue.x - prevCueX, liveCue.z - prevCueZ);
+          }
+          prevCueX = liveCue.x;
+          prevCueZ = liveCue.z;
+        }
         accumulator -= PHYSICS_DT;
         steps++;
       }
 
       if (!moving) {
         simActiveRef.current = false;
+        const shotSummary = simSummaryRef.current;
+        const cueTravel = cueTravelRef.current;
+
+        if (frameRef.current.mode === 'LEARNING') {
+          const restCue = ballsRef.current.find((b) => b.color === 'cue');
+          const pottedAny = shotSummary.potted.length > 0 && !shotSummary.cuePotted;
+          setDrillAttempts((a) => a + 1);
+          setDrillTravelSum((s) => s + cueTravel);
+          setDrillTravelCount((c) => c + 1);
+
+          if (drillId === 'SAFETY_BAULK') {
+            const zone = drillZones[0];
+            const distToZone =
+              restCue && !restCue.potted && zone
+                ? Math.hypot(restCue.x - zone.x, restCue.z - zone.z)
+                : 99;
+            if (shotSummary.firstHitColor !== null && !shotSummary.cuePotted && distToZone <= (zone?.radius ?? 0.34)) {
+              setDrillPotted((p) => p + 1);
+              setDrillStreak((s) => s + 1);
+              setDrillFeedback(`Textbook safety! Tucked nicely into the Baulk zone (${cueTravel.toFixed(2)}m cue travel).`);
+            } else if (shotSummary.firstHitColor === null) {
+              setDrillStreak(0);
+              setDrillFeedback('Missed the red — aim for a thin edge to keep speed back into baulk.');
+            } else {
+              setDrillStreak(0);
+              setDrillFeedback('Good contact! Adjust pace slightly so the white finishes inside the blue Baulk zone.');
+            }
+          } else if (pottedAny) {
+            setDrillPotted((p) => p + 1);
+            setDrillStreak((s) => s + 1);
+
+            if (drillId === 'STUN_SCREW_FOLLOW' && drillZones[0] && restCue && !restCue.potted) {
+              const z = drillZones[0];
+              const d = Math.hypot(restCue.x - z.x, restCue.z - z.z);
+              if (d <= z.radius) {
+                setDrillFeedback(`Spot-on cue control! Potted & landed right inside the ${z.label ?? 'target zone'} (${cueTravel.toFixed(2)}m).`);
+              } else {
+                setDrillFeedback(`Great pot! White missed the ${z.label ?? 'zone'} by ${(d - z.radius).toFixed(2)}m — tweak tip height or pace.`);
+              }
+            } else if (cueTravel <= 0.85) {
+              setDrillFeedback(`Clean pot! White moved only ${cueTravel.toFixed(2)}m — Ronnie / Ding level control! Tap Next for the next angle.`);
+            } else if (cueTravel > 1.55) {
+              setDrillFeedback(`Great pot! Notice the white traveled ${cueTravel.toFixed(2)}m — try a softer stun/roll to stay closer.`);
+            } else {
+              setDrillFeedback(`Clean pot! White traveled ${cueTravel.toFixed(2)}m. Tap Repeat to burn it in or Next to advance.`);
+            }
+          } else if (shotSummary.cuePotted) {
+            setDrillStreak(0);
+            setDrillFeedback('In-off! Use slightly more stun or gentle angle so the white stays away from the pocket line.');
+          } else if (shotSummary.firstHitColor === null) {
+            setDrillStreak(0);
+            setDrillFeedback('Missed contact — tap "Ideal" or toggle "Ghost" guide to check the true ghost-ball line.');
+          } else {
+            setDrillStreak(0);
+            setDrillFeedback('Almost! Watch which jaw it grazed — tap "Repeat" to adjust a fraction fuller or thinner.');
+          }
+        }
+
         setFrame((prev) => {
           const snapshot: FrameState = {
             ...prev,
@@ -658,9 +802,9 @@ export function App() {
         ...prev,
         aimAngle: smartAngle,
         // Reset accidental spin/elevation on new turns (keep in Practice so players can repeat drills)
-        spinX: frame.mode === 'PRACTICE' ? prev.spinX : 0,
-        spinY: frame.mode === 'PRACTICE' ? prev.spinY : 0,
-        elevationDeg: frame.mode === 'PRACTICE' ? prev.elevationDeg : 0,
+        spinX: frame.mode === 'PRACTICE' || frame.mode === 'LEARNING' ? prev.spinX : 0,
+        spinY: frame.mode === 'PRACTICE' || frame.mode === 'LEARNING' ? prev.spinY : 0,
+        elevationDeg: frame.mode === 'PRACTICE' || frame.mode === 'LEARNING' ? prev.elevationDeg : 0,
       }));
       setCamResetToken((t) => t + 1);
     }
@@ -687,7 +831,10 @@ export function App() {
     return predictShot(
       frame.balls,
       shotInput,
-      (color) => (frame.mode === 'PRACTICE' ? true : isColorLegal(frame, color)),
+      (color) =>
+        frame.mode === 'PRACTICE' || frame.mode === 'LEARNING'
+          ? true
+          : isColorLegal(frame, color),
       cuePullPower
     );
   }, [frame, shotInput, cuePullPower]);
@@ -784,21 +931,38 @@ export function App() {
       ? frame.currentPlayer === (netRole === 'HOST' ? 0 : 1)
       : !(frame.mode === 'BOT' && frame.currentPlayer === 1);
 
+  const isSoloMode = frame.mode === 'PRACTICE' || frame.mode === 'LEARNING';
+  const isBotTurn = frame.mode === 'BOT' && frame.currentPlayer === 1;
+  const activeDrill = DRILLS.find((d) => d.id === drillId) ?? DRILLS[0];
+  const avgCueTravel = drillTravelCount > 0 ? drillTravelSum / drillTravelCount : null;
+
   const canShoot = (frame.phase === 'AIMING' || frame.phase === 'BALL_IN_HAND') && isLocalTurn;
   const canPlaceCue =
-    (frame.phase === 'BALL_IN_HAND' && isLocalTurn) || (freePlacement && frame.mode === 'PRACTICE');
+    (frame.phase === 'BALL_IN_HAND' && isLocalTurn) || (freePlacement && isSoloMode);
+
+  const aimAnalysis = useMemo(() => {
+    if (frame.mode !== 'LEARNING' || !canShoot) return null;
+    const cue = frame.balls.find((b) => b.color === 'cue');
+    return analyzeAimFraction(
+      frame.balls,
+      cue,
+      shotInput.aimAngle,
+      drillTargetBallId,
+      drillTargetPocketId
+    );
+  }, [frame.mode, frame.balls, canShoot, shotInput.aimAngle, drillTargetBallId, drillTargetPocketId]);
 
   const legalColors = getLegalTargetColors(frame);
   const pointsLeft = getPointsRemaining(frame);
   const scoreDiff = Math.abs(frame.scores[0] - frame.scores[1]);
   const snookersNeeded =
-    frame.mode !== 'PRACTICE' && scoreDiff > pointsLeft && pointsLeft > 0
+    !isSoloMode && scoreDiff > pointsLeft && pointsLeft > 0
       ? Math.ceil((scoreDiff - pointsLeft) / 4)
       : 0;
   const currentIsTrailing =
     frame.scores[frame.currentPlayer] < frame.scores[frame.currentPlayer === 0 ? 1 : 0];
   const canConcede =
-    frame.mode !== 'PRACTICE' && canShoot && currentIsTrailing && snookersNeeded > 2;
+    !isSoloMode && canShoot && currentIsTrailing && snookersNeeded > 2;
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#090d0b]">
@@ -814,11 +978,38 @@ export function App() {
         ballInHand={frame.phase === 'BALL_IN_HAND' && isLocalTurn}
         freePlacement={freePlacement}
         isSimulating={frame.phase === 'SIMULATING'}
+        isBotTurn={isBotTurn}
+        guideLevel={frame.mode === 'LEARNING' ? guideLevel : 'FULL'}
+        targetZones={frame.mode === 'LEARNING' ? drillZones : undefined}
         camResetToken={camResetToken}
         onCameraViewChange={setCameraViewLabel}
         onAimDrag={handleAimDrag}
         onPlaceCueBall={handlePlaceCueBall}
       />
+
+      {/* Interactive Snooker Academy Coach Panel */}
+      {frame.mode === 'LEARNING' && frame.phase !== 'MENU' && (
+        <LearningPanel
+          activeDrill={activeDrill}
+          stepIndex={drillStep}
+          drillPrompt={drillPrompt}
+          analysis={aimAnalysis}
+          guideLevel={guideLevel}
+          pottedCount={drillPotted}
+          attemptCount={drillAttempts}
+          streak={drillStreak}
+          avgCueTravel={avgCueTravel}
+          feedback={drillFeedback}
+          onSelectDrill={(id) => loadDrill(id, 0, true)}
+          onChangeGuideLevel={setGuideLevel}
+          onSnapIdealAim={() => {
+            if (!aimAnalysis) return;
+            setShotInput((prev) => ({ ...prev, aimAngle: aimAnalysis.idealAimAngle }));
+          }}
+          onRepeatShot={() => loadDrill(drillId, drillStep, false)}
+          onNextShot={() => loadDrill(drillId, drillStep + 1, false)}
+        />
+      )}
 
       {/* TOP SCOREBOARD BAR (visible during gameplay) */}
       {frame.phase !== 'MENU' && (
@@ -839,7 +1030,7 @@ export function App() {
                 </div>
                 <div className="text-lg sm:text-xl font-bold tabular-nums text-white flex items-baseline gap-1.5">
                   {frame.scores[0]}
-                  {frame.mode !== 'PRACTICE' && frame.bestOf > 1 && (
+                  {!isSoloMode && frame.bestOf > 1 && (
                     <span className="text-[11px] font-semibold text-[#d4af37]/90">({frame.framesWon[0]})</span>
                   )}
                 </div>
@@ -848,7 +1039,7 @@ export function App() {
 
             {/* Center Info */}
             <div className="flex flex-col items-center px-2 border-x border-white/10 min-w-[96px]">
-              {frame.mode !== 'PRACTICE' && frame.bestOf > 1 && (
+              {!isSoloMode && frame.bestOf > 1 && (
                 <div className="text-[9px] uppercase tracking-[0.14em] text-[#d4af37]/85 font-semibold mb-0.5 tabular-nums">
                   F{frame.frameNumber} · Best of {frame.bestOf}
                 </div>
@@ -862,12 +1053,12 @@ export function App() {
                   />
                 ))}
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[#e5e0d4]">
-                  {getBallOnLabel(frame)}
+                  {frame.mode === 'LEARNING' ? activeDrill.category : getBallOnLabel(frame)}
                 </span>
               </div>
               <div className="text-[10px] text-[#a7b3ab] tabular-nums mt-0.5">
                 Break <strong className="text-emerald-300">{frame.currentBreak}</strong>
-                {frame.mode !== 'PRACTICE' && (
+                {!isSoloMode && (
                   <> · Left <strong className="text-white">{pointsLeft}</strong></>
                 )}
               </div>
@@ -879,7 +1070,7 @@ export function App() {
             </div>
 
             {/* Player 2 / Bot */}
-            {frame.mode !== 'PRACTICE' && (
+            {!isSoloMode && (
               <div
                 className={`flex items-center gap-2 px-2.5 py-1 rounded-xl transition ${
                   frame.currentPlayer === 1
@@ -918,7 +1109,7 @@ export function App() {
               </div>
             )}
 
-            {frame.mode === 'PRACTICE' && (
+            {isSoloMode && (
               <>
                 <button
                   type="button"
@@ -1669,6 +1860,30 @@ export function App() {
                 <div className="text-xs text-[#b7c1ba]">Free room link · live WebRTC</div>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => startGame('LEARNING')}
+              className="mt-2.5 w-full p-3.5 rounded-2xl bg-gradient-to-r from-emerald-900/70 to-[#142c20]/90 border border-emerald-400/50 hover:border-emerald-300 text-left text-white flex items-center justify-between gap-3 transition cursor-pointer shadow-lg"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-5 h-5 text-emerald-300" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm sm:text-base flex items-center gap-2">
+                    Snooker Academy
+                    <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-400/20 text-emerald-200 font-semibold">
+                      Learn Mode
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#b8cfc2]">
+                    7 real-life drills · Cut angle ladder, ghost ball, blind mode, spin zones &amp; line-up
+                  </div>
+                </div>
+              </div>
+              <span className="text-xs font-semibold text-emerald-300 shrink-0 hidden sm:inline">Start →</span>
+            </button>
 
             <InstallAppButton />
           </div>

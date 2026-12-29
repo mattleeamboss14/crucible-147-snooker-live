@@ -50,14 +50,16 @@ export function createNewFrame(
       ? ['Player 1', BOT_DISPLAY_NAMES[botDifficulty]]
       : mode === 'PRACTICE'
       ? ['Practice', 'Solo']
+      : mode === 'LEARNING'
+      ? ['Academy', 'Coach']
       : ['Player 1', 'Player 2']);
 
-  const bestOf = mode === 'PRACTICE' ? 1 : Math.max(1, Math.min(35, Math.round(matchOptions?.bestOf ?? 1)));
+  const isSolo = mode === 'PRACTICE' || mode === 'LEARNING';
+  const bestOf = isSolo ? 1 : Math.max(1, Math.min(35, Math.round(matchOptions?.bestOf ?? 1)));
   const defaultToWin = Math.floor(bestOf / 2) + 1;
-  const framesToWin =
-    mode === 'PRACTICE'
-      ? 1
-      : Math.max(1, Math.min(bestOf, Math.round(matchOptions?.framesToWin ?? defaultToWin)));
+  const framesToWin = isSolo
+    ? 1
+    : Math.max(1, Math.min(bestOf, Math.round(matchOptions?.framesToWin ?? defaultToWin)));
   const framesWon: [number, number] = matchOptions?.framesWon
     ? [matchOptions.framesWon[0], matchOptions.framesWon[1]]
     : [0, 0];
@@ -88,10 +90,12 @@ export function createNewFrame(
     bannerMessage:
       mode === 'PRACTICE'
         ? 'Solo Practice — Drag to aim, adjust spin & elevation'
+        : mode === 'LEARNING'
+        ? 'Snooker Academy — Learn real-life aiming & cue ball control'
         : bestOf > 1
         ? `Frame ${frameNumber} (Best of ${bestOf} · First to ${framesToWin}) — ${names[startingPlayer]} breaks off`
         : 'Break off from the D-zone',
-    phase: botBreaks ? 'BOT_THINKING' : 'BALL_IN_HAND',
+    phase: botBreaks ? 'BOT_THINKING' : mode === 'LEARNING' ? 'AIMING' : 'BALL_IN_HAND',
     winner: null,
     balls: createInitialBalls(),
     shotCount: 0,
@@ -428,8 +432,8 @@ export function resolveShot(prevFrame: FrameState, summary: ShotSummary): FrameS
   const pointsBefore = getPointsRemaining({ ...prevFrame, balls: frame.balls }) + pottedRedsThisShot * 8;
   const snookersRequiredBefore = Math.abs(prevFrame.scores[0] - prevFrame.scores[1]) > pointsBefore;
 
-  // Free Practice Mode: never penalize, just score & respot cue/colors cleanly
-  if (frame.mode === 'PRACTICE') {
+  // Free Practice / Academy Learning Mode: never penalize, just score & respot cue/colors cleanly
+  if (frame.mode === 'PRACTICE' || frame.mode === 'LEARNING') {
     const cue = frame.balls.find((b) => b.color === 'cue');
     if (summary.cuePotted && cue) {
       placeCueBallSafelyInD(frame.balls, cue);
