@@ -104,14 +104,14 @@ export const DRILLS: DrillDef[] = [
   },
   {
     id: 'STUN_SCREW_FOLLOW',
-    title: 'Stun, Follow & Screw Zones',
-    shortTitle: 'Spin Control',
+    title: 'Cue Ball Control & Break Chain',
+    shortTitle: 'Cue Control',
     category: 'Cue Control',
-    goal: 'Pot the ball and stop the white inside the glowing target zone.',
+    goal: 'Build a 5-shot break (R→Blk→R→Blk→R): keep cuts gentle & land on the next easy ball.',
     coachTip:
-      'Center/low-center stun leaves on the 90° tangent line. Natural roll/topspin bends forward (~30° rule). Backspin pulls straight back below the tangent line.',
-    reference: '30° / 90° Rule vertical-axis drill',
-    totalSteps: 3,
+      'Think like Ronnie O’Sullivan: never chase difficult narrow cuts. Use tiny stun & draw shots to keep the white in the Black/Pink scoring triangle with 0°–25° angles!',
+    reference: 'Progressive 5-shot century break chain',
+    totalSteps: 5,
     respotCueOnNext: true,
     evaluateStop: 'ZONE',
   },
@@ -414,56 +414,118 @@ export function buildDrillSetup(drillId: DrillId, stepIndex: number): DrillSetup
   }
 
   if (drillId === 'STUN_SCREW_FOLLOW') {
-    const idx = ((stepIndex % 3) + 3) % 3;
-    const p = getCornerPocket('tr');
-    const ox = 1.02;
-    const oz = 0.40;
-    const dx = p.x - ox;
-    const dz = p.z - oz;
-    const d = Math.hypot(dx, dz) || 1;
-    const pnx = dx / d;
-    const pnz = dz / d;
-    // Slight straight-in line to corner pocket
-    const cx = ox - pnx * 0.78;
-    const cz = oz - pnz * 0.78;
-    const aim = ghostAim(cx, cz, ox, oz, p.x, p.z);
+    const idx = ((stepIndex % 5) + 5) % 5;
+    const red1 = { id: 'red-1', x: 1.30, z: 0.44 };
+    const red2 = { id: 'red-2', x: 1.38, z: -0.48 };
+    const red3 = { id: 'red-3', x: 1.54, z: -0.38 };
+
+    const colors = [
+      makeBall('black', 'black', SPOTS.black.x, SPOTS.black.z),
+      makeBall('pink', 'pink', SPOTS.pink.x, SPOTS.pink.z),
+      makeBall('blue', 'blue', SPOTS.blue.x, SPOTS.blue.z),
+    ];
 
     if (idx === 0) {
+      const cx = 0.90, cz = 0.16;
+      const p = getCornerPocket('tr');
       return {
-        balls: [makeBall('cue', 'cue', cx, cz), makeBall('blue', 'blue', ox, oz)],
-        aimAngle: aim,
-        suggestedPower: 0.36,
-        suggestedSpinY: -0.35,
-        targetZones: [{ x: ox - pnx * 0.06, z: oz - pnz * 0.06, radius: 0.16, color: '#facc15', label: 'Stun Zone' }],
-        prompt: 'Step 1/3 · STUN HOLD — Slight low tip (-35%) stops the white dead on contact!',
-        targetBallId: 'blue',
+        balls: [
+          makeBall('cue', 'cue', cx, cz),
+          makeBall('red-1', 'red', red1.x, red1.z),
+          makeBall('red-2', 'red', red2.x, red2.z),
+          makeBall('red-3', 'red', red3.x, red3.z),
+          ...colors,
+        ],
+        aimAngle: ghostAim(cx, cz, red1.x, red1.z, p.x, p.z),
+        suggestedPower: 0.30,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.45,
+        targetZones: [{ x: 1.43, z: 0.41, radius: 0.22, color: '#d4af37', label: 'Onto Black (18°)' }],
+        prompt: 'Break 1/5 · Red → Black (9° cut): Soft stun (-45%, 30% power) rolls gently onto Black.',
+        targetBallId: 'red-1',
         targetPocketId: 'tr',
-        idealCutDeg: 0,
+        idealCutDeg: 9,
       };
     }
     if (idx === 1) {
+      const cx = 1.427, cz = 0.41;
+      const p = getCornerPocket('tl');
       return {
-        balls: [makeBall('cue', 'cue', cx, cz), makeBall('blue', 'blue', ox, oz)],
-        aimAngle: aim,
-        suggestedPower: 0.34,
-        suggestedSpinY: 0.65,
-        targetZones: [{ x: ox + pnx * 0.34, z: oz + pnz * 0.34, radius: 0.18, color: '#22c55e', label: 'Follow Zone' }],
-        prompt: 'Step 2/3 · SMOOTH FOLLOW — High tip (+65%) rolls forward into the green zone.',
-        targetBallId: 'blue',
+        balls: [
+          makeBall('cue', 'cue', cx, cz),
+          makeBall('red-2', 'red', red2.x, red2.z),
+          makeBall('red-3', 'red', red3.x, red3.z),
+          ...colors,
+        ],
+        aimAngle: ghostAim(cx, cz, SPOTS.black.x, SPOTS.black.z, p.x, p.z),
+        suggestedPower: 0.36,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.45,
+        targetZones: [{ x: 1.00, z: -0.09, radius: 0.22, color: '#22c55e', label: 'Straight Red (0°)' }],
+        prompt: 'Break 2/5 · Black → Red (18° cut): Controlled stun (-45%, 36% power) lines straight up on Red!',
+        targetBallId: 'black',
+        targetPocketId: 'tl',
+        idealCutDeg: 18,
+      };
+    }
+    if (idx === 2) {
+      const cx = 0.995, cz = -0.092;
+      const p = getCornerPocket('tl');
+      return {
+        balls: [
+          makeBall('cue', 'cue', cx, cz),
+          makeBall('red-2', 'red', red2.x, red2.z),
+          makeBall('red-3', 'red', red3.x, red3.z),
+          ...colors,
+        ],
+        aimAngle: ghostAim(cx, cz, red2.x, red2.z, p.x, p.z),
+        suggestedPower: 0.38,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.65,
+        targetZones: [{ x: 1.31, z: -0.41, radius: 0.22, color: '#38bdf8', label: 'Straight Black (0°)' }],
+        prompt: 'Break 3/5 · Red → Black (0° straight): Gentle screw (-65%, 38% power) drops straight on Black!',
+        targetBallId: 'red-2',
+        targetPocketId: 'tl',
+        idealCutDeg: 0,
+      };
+    }
+    if (idx === 3) {
+      const cx = 1.308, cz = -0.406;
+      const p = getCornerPocket('tr');
+      return {
+        balls: [
+          makeBall('cue', 'cue', cx, cz),
+          makeBall('red-3', 'red', red3.x, red3.z),
+          ...colors,
+        ],
+        aimAngle: ghostAim(cx, cz, SPOTS.black.x, SPOTS.black.z, p.x, p.z),
+        suggestedPower: 0.40,
+        suggestedSpinX: 0,
+        suggestedSpinY: -0.65,
+        targetZones: [{ x: 1.37, z: -0.22, radius: 0.22, color: '#facc15', label: 'Onto Final Red' }],
+        prompt: 'Break 4/5 · Black → Red (0° straight): Draw back (-65%, 40% power) to open the last red.',
+        targetBallId: 'black',
         targetPocketId: 'tr',
         idealCutDeg: 0,
       };
     }
+    const cx = 1.371, cz = -0.224;
+    const p = getCornerPocket('tl');
     return {
-      balls: [makeBall('cue', 'cue', cx, cz), makeBall('blue', 'blue', ox, oz)],
-      aimAngle: aim,
-      suggestedPower: 0.44,
-      suggestedSpinY: -0.82,
-      targetZones: [{ x: ox - pnx * 0.56, z: oz - pnz * 0.56, radius: 0.18, color: '#38bdf8', label: 'Screw Zone' }],
-      prompt: 'Step 3/3 · SCREW BACK — Low tip (-82%) draws the white smoothly back into the blue zone.',
-      targetBallId: 'blue',
-      targetPocketId: 'tr',
-      idealCutDeg: 0,
+      balls: [
+        makeBall('cue', 'cue', cx, cz),
+        makeBall('red-3', 'red', red3.x, red3.z),
+        ...colors,
+      ],
+      aimAngle: ghostAim(cx, cz, red3.x, red3.z, p.x, p.z),
+      suggestedPower: 0.28,
+      suggestedSpinX: 0,
+      suggestedSpinY: -0.40,
+      targetZones: [{ x: 1.64, z: -0.14, radius: 0.24, color: '#d4af37', label: 'Black Zone' }],
+      prompt: 'Break 5/5 · Final Red → Black (27° cut): Soft stun (-40%, 28% power) stays right in the Black zone!',
+      targetBallId: 'red-3',
+      targetPocketId: 'tl',
+      idealCutDeg: 27,
     };
   }
 
@@ -772,10 +834,32 @@ export function analyzeAimFraction(
   }
   if (!target) return null;
 
-  // Choose target pocket: preferred drill pocket first, else best realistic pocket along cue->target line
+  const isSegmentClear = (x1: number, z1: number, x2: number, z2: number, targetId: string): boolean => {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 1e-8) return true;
+    const minSq = (BALL_DIAMETER + 0.005) * (BALL_DIAMETER + 0.005);
+    for (const b of balls) {
+      if (b.potted || b.id === cue.id || b.id === targetId) continue;
+      const t = Math.max(0, Math.min(1, ((b.x - x1) * dx + (b.z - z1) * dz) / lenSq));
+      if (t <= 0.01 || t >= 0.99) continue;
+      const px = x1 + t * dx;
+      const pz = z1 + t * dz;
+      const ex = b.x - px;
+      const ez = b.z - pz;
+      if (ex * ex + ez * ez < minSq) return false;
+    }
+    return true;
+  };
+
+  // Choose target pocket: preferred drill pocket first, else best CLEAR realistic pocket along cue->target line
   let pocket: (typeof POCKETS)[number] | null = null;
   if (preferredPocketId) {
-    pocket = POCKETS.find((p) => p.id === preferredPocketId) ?? null;
+    const pref = POCKETS.find((p) => p.id === preferredPocketId) ?? null;
+    if (pref && isSegmentClear(target.x, target.z, pref.x, pref.z, target.id)) {
+      pocket = pref;
+    }
   }
   if (!pocket) {
     let bestAlign = -1;
@@ -793,6 +877,9 @@ export function analyzeAimFraction(
 
       const gx = target.x - tpnx * BALL_DIAMETER;
       const gz = target.z - tpnz * BALL_DIAMETER;
+      if (!isSegmentClear(target.x, target.z, p.x, p.z, target.id)) continue;
+      if (!isSegmentClear(cue.x, cue.z, gx, gz, target.id)) continue;
+
       const cgx = gx - cue.x;
       const cgz = gz - cue.z;
       const cgd = Math.hypot(cgx, cgz);

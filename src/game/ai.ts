@@ -59,6 +59,20 @@ function isPlayablePocketAngle(pocket: (typeof POCKETS)[number], dirX: number, d
 export function findBestDPlacementForBot(frame: FrameState): { x: number; z: number } {
   const cue = frame.balls.find((b) => b.color === 'cue');
   const ignoreId = cue?.id ?? 'cue';
+
+  // Pro break-off placement: outer Yellow/Green corner of the D for clean return to baulk!
+  if (frame.shotCount === 0) {
+    const breakSide = Math.random() < 0.5 ? -1 : 1;
+    const preferred = clampToD(BAULK_X - 0.06, breakSide * 0.22);
+    if (!hasOverlap(frame.balls, preferred.x, preferred.z, ignoreId)) {
+      return preferred;
+    }
+    const alt = clampToD(BAULK_X - 0.06, -breakSide * 0.22);
+    if (!hasOverlap(frame.balls, alt.x, alt.z, ignoreId)) {
+      return alt;
+    }
+  }
+
   const legalColors = getLegalTargetColors(frame);
   const targets = frame.balls.filter((b) => !b.potted && legalColors.includes(b.color));
 
@@ -66,37 +80,57 @@ export function findBestDPlacementForBot(frame: FrameState): { x: number; z: num
   let bestScore = -Infinity;
 
   const candidates: Array<{ x: number; z: number }> = [];
-  for (let gx = 0; gx <= 4; gx++) {
-    const x = BAULK_X - (gx / 4) * (D_RADIUS - 0.03);
-    for (let gz = -4; gz <= 4; gz++) {
-      const z = (gz / 4) * (D_RADIUS - 0.03);
+  for (let gx = 0; gx <= 6; gx++) {
+    const x = BAULK_X - (gx / 6) * (D_RADIUS - 0.025);
+    for (let gz = -6; gz <= 6; gz++) {
+      const z = (gz / 6) * (D_RADIUS - 0.025);
       candidates.push(clampToD(x, z));
     }
   }
 
+  const preferColorVal = frame.targetPhase === 'COLOR';
   for (const c of candidates) {
     if (hasOverlap(frame.balls, c.x, c.z, ignoreId)) continue;
-    let score = -Math.abs(c.z) * 0.2;
+    let score = -Math.abs(c.z) * 0.08;
+    let foundPot = false;
     for (const t of targets) {
       for (const p of POCKETS) {
         const tpx = p.x - t.x;
         const tpz = p.z - t.z;
         const tpd = Math.hypot(tpx, tpz);
         if (tpd < 0.05) continue;
-        const gx = t.x - (tpx / tpd) * BALL_DIAMETER;
-        const gz = t.z - (tpz / tpd) * BALL_DIAMETER;
+        const tpnx = tpx / tpd;
+        const tpnz = tpz / tpd;
+        if (!isPlayablePocketAngle(p, tpnx, tpnz)) continue;
+        const gx = t.x - tpnx * BALL_DIAMETER;
+        const gz = t.z - tpnz * BALL_DIAMETER;
         const cgx = gx - c.x;
         const cgz = gz - c.z;
         const cgd = Math.hypot(cgx, cgz);
         if (cgd < 0.04) continue;
-        const align = (cgx / cgd) * (tpx / tpd) + (cgz / cgd) * (tpz / tpd);
-        if (align < 0.25) continue;
-        const clearCue = isPathClear(frame.balls, c.x, c.z, gx, gz, new Set([ignoreId, t.id]));
-        const clearObj = isPathClear(frame.balls, t.x, t.z, p.x, p.z, new Set([ignoreId, t.id]));
+        const align = (cgx / cgd) * tpnx + (cgz / cgd) * tpnz;
+        if (align < 0.32) continue;
+        const clearCue = isPathClear(frame.balls, c.x, c.z, gx, gz, new Set([ignoreId, t.id]), 0.004);
+        const clearObj = isPathClear(frame.balls, t.x, t.z, p.x, p.z, new Set([ignoreId, t.id]), 0.004);
         if (clearCue && clearObj) {
-          score = Math.max(score, align * 3 - (cgd + tpd) * 0.5);
+          foundPot = true;
+          const valBonus = preferColorVal ? t.value * 0.24 : 0;
+          // Strongly reward comfortable natural angles (10°-35°), short distance & clear lines
+          const angleBonus = align >= 0.80 && align <= 0.99 ? 0.65 : 0;
+          const potScore = 4.0 + align * 3.2 + angleBonus - (cgd + tpd) * 0.65 + valBonus;
+          if (potScore > score) score = potScore;
         }
       }
+    }
+    // If no direct pot is available from this D spot, prefer clear line-of-sight to a legal target for safety
+    if (!foundPot) {
+      let clearSight = 0;
+      for (const t of targets) {
+        if (isPathClear(frame.balls, c.x, c.z, t.x, t.z, new Set([ignoreId, t.id]), 0.004)) {
+          clearSight = Math.max(clearSight, 1.5 - Math.hypot(t.x - c.x, t.z - c.z) * 0.25);
+        }
+      }
+      score += clearSight;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -823,6 +857,122 @@ function getShotAimNoiseRad(difficulty: BotDifficulty, shotDist: number, alignme
   }
 }
 
+/**
+ * Textbook pro snooker break-off shot (Ronnie / Hendry / Selby / Ding):
+ * Strikes the matching outer corner red of the triangle at controlled pace with slight
+ * side spin so the pack stays mostly compact while the cue ball sweeps back tight to baulk.
+ */
+function chooseProBreakOffShot(
+  frame: FrameState,
+  cue: BallState,
+  legalColors: BallColorName[],
+  difficulty: BotDifficulty
+): ShotInput {
+  const outerReds = frame.balls
+    .filter((b) => !b.potted && b.color === 'red')
+    .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))
+    .slice(0, 2);
+
+  if (outerReds.length === 0) {
+    return chooseSelbySafetyShot(frame, cue, legalColors, true);
+  }
+
+  // Prefer the outer pack red on the same side of the table as the cue ball (authentic break-off line!)
+  const sideSign = cue.z < 0 ? -1 : 1;
+  const preferredRed =
+    outerReds.find((r) => (r.z < 0 ? -1 : 1) === sideSign) ?? outerReds[0];
+
+  const dt = PHYSICS_DT * 4;
+  const baseDist = Math.hypot(preferredRed.x - cue.x, preferredRed.z - cue.z);
+  const baseAng = Math.atan2(preferredRed.z - cue.z, preferredRed.x - cue.x);
+  const edgeSign = preferredRed.z < 0 ? -1 : 1;
+
+  const fracs = [0.54, 0.60, 0.66, 0.72, 0.78];
+  const powers = [0.60, 0.66, 0.72];
+  const scored: Array<{ shot: ShotInput; score: number }> = [];
+
+  for (const frac of fracs) {
+    const aim = baseAng + edgeSign * Math.asin(Math.min(0.95, (BALL_DIAMETER * frac) / Math.max(BALL_DIAMETER, baseDist)));
+    for (const pwr of powers) {
+      const shot: ShotInput = {
+        aimAngle: aim,
+        power: pwr,
+        spinX: edgeSign * 0.25,
+        spinY: -0.10,
+        elevationDeg: 0,
+      };
+      const r = runQuickRollout(frame.balls, shot, legalColors, null, dt, 4.4, true);
+      if (!r.legalFirstHit || r.cuePotted || r.summary.potted.length > 0) continue;
+
+      const postCue = r.balls.find((b) => b.color === 'cue');
+      if (!postCue || postCue.potted) continue;
+
+      const oppPots = findDirectPotCandidates(r.balls, postCue, ['red'], 0.24, 0.002, false);
+      let movedReds = 0;
+      for (let i = 0; i < frame.balls.length; i++) {
+        const orig = frame.balls[i];
+        const after = r.balls[i];
+        if (orig.color === 'red' && Math.hypot(after.x - orig.x, after.z - orig.z) > 0.08) {
+          movedReds++;
+        }
+      }
+
+      let score = 0;
+      const distBaulkCorner = Math.hypot(postCue.x + TABLE_HALF_LEN, Math.abs(postCue.z) - TABLE_HALF_WID);
+      if (postCue.x < BAULK_X) {
+        score += 240 + (BAULK_X - postCue.x) * 200;
+        if (postCue.x < -TABLE_HALF_LEN + 0.24 && distBaulkCorner > 0.28) score += 140;
+      } else {
+        score -= (postCue.x - BAULK_X) * 140;
+      }
+      if (distBaulkCorner < 0.26) {
+        score -= 420;
+      }
+
+      if (oppPots.length === 0) {
+        score += 260;
+      } else {
+        score -= 180 + oppPots[0].score * 90;
+      }
+
+      if (movedReds <= 5) score += 70;
+      else score -= (movedReds - 5) * 28;
+
+      scored.push({ shot, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  let bestShot: ShotInput | null = null;
+  let bestExactScore = -Infinity;
+  for (const cand of scored.slice(0, 6)) {
+    const exact = runQuickRollout(frame.balls, cand.shot, legalColors, null, PHYSICS_DT, 4.6, true);
+    if (!exact.legalFirstHit || exact.cuePotted || exact.summary.potted.length > 0) continue;
+    const pc = exact.balls.find((b) => b.color === 'cue');
+    if (!pc || pc.potted) continue;
+    const distCorner = Math.hypot(pc.x + TABLE_HALF_LEN, Math.abs(pc.z) - TABLE_HALF_WID);
+    const cornerPenalty = distCorner < 0.28 ? -600 : 0;
+    const exactBaulkScore =
+      (pc.x < BAULK_X ? 500 + (BAULK_X - pc.x) * 220 : -(pc.x - BAULK_X) * 160) + cornerPenalty;
+    if (exactBaulkScore > bestExactScore) {
+      bestExactScore = exactBaulkScore;
+      bestShot = cand.shot;
+    }
+  }
+
+  if (bestShot) {
+    const aimVar = difficulty === 'EASY' ? 0.005 : difficulty === 'MEDIUM' ? 0.0025 : 0.0008;
+    const pwrVar = difficulty === 'EASY' ? 0.022 : difficulty === 'MEDIUM' ? 0.014 : 0.006;
+    return {
+      ...bestShot,
+      aimAngle: bestShot.aimAngle + triRandom() * aimVar,
+      power: Math.max(0.54, Math.min(0.76, bestShot.power + triRandom() * pwrVar)),
+    };
+  }
+
+  return chooseSelbySafetyShot(frame, cue, legalColors, true);
+}
+
 export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): ShotInput {
   const cue = frame.balls.find((b) => b.color === 'cue');
   if (!cue || cue.potted) {
@@ -835,7 +985,12 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
     return { aimAngle: 0, power: 0.35, spinX: 0, spinY: 0, elevationDeg: 0 };
   }
 
-  // --- EASY BOT (simple potting, distance-scaled accuracy) ---
+  // --- Opening Break-Off Shot: ALL bots play an authentic pro break-off returning to baulk! ---
+  if (frame.shotCount === 0) {
+    return chooseProBreakOffShot(frame, cue, legalColors, difficulty);
+  }
+
+  // --- EASY BOT (simple potting, distance-scaled accuracy + sensible safety fallback) ---
   if (difficulty === 'EASY') {
     const cands = findDirectPotCandidates(
       frame.balls,
@@ -857,29 +1012,16 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
         elevationDeg: 0,
       };
     }
-    const chosen = targets
-      .map((t) => ({
-        t,
-        d:
-          Math.hypot(t.x - cue.x, t.z - cue.z) +
-          (isPathClear(frame.balls, cue.x, cue.z, t.x, t.z, new Set([cue.id, t.id])) ? 0 : 10),
-      }))
-      .sort((a, b) => a.d - b.d)[0].t;
-    const dReal = Math.hypot(chosen.x - cue.x, chosen.z - cue.z);
+    const safety = chooseSelbySafetyShot(frame, cue, legalColors, false);
     return {
-      aimAngle: Math.atan2(chosen.z - cue.z, chosen.x - cue.x) + triRandom() * 0.012,
-      power: Math.max(0.18, Math.min(0.44, 0.19 + dReal * 0.085 + triRandom() * 0.03)),
-      spinX: 0,
-      spinY: 0,
-      elevationDeg: 0,
+      ...safety,
+      aimAngle: safety.aimAngle + triRandom() * 0.010,
+      power: Math.max(0.18, Math.min(0.68, safety.power + triRandom() * 0.03)),
     };
   }
 
-  // --- Mark Selby: textbook safety opening break & deliberate snooker-hunting when trailing ---
+  // --- Mark Selby: deliberate snooker-hunting when trailing ---
   if (difficulty === 'SELBY') {
-    if (frame.shotCount === 0) {
-      return chooseSelbySafetyShot(frame, cue, legalColors, true);
-    }
     const ptsLeft = getPointsRemaining(frame);
     const myScore = frame.scores[frame.currentPlayer];
     const oppScore = frame.scores[frame.currentPlayer === 0 ? 1 : 0];

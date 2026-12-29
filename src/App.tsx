@@ -835,17 +835,32 @@ export function App() {
         return;
       }
 
-      // Auto-resolve foul choice if it somehow landed on the bot
+      // Smartly resolve foul choice if it landed on the bot
       if (liveFrame.phase === 'FOUL_CHOICE') {
-        applyFoulActionInternal(liveFrame.lastFoul?.freeBallAvailable ? 'FREE_BALL' : 'PLAY');
+        if (liveFrame.lastFoul?.freeBallAvailable) {
+          applyFoulActionInternal('FREE_BALL');
+        } else if (
+          (liveFrame.botDifficulty === 'SELBY' || liveFrame.botDifficulty === 'HARD' || liveFrame.botDifficulty === 'RONNIE') &&
+          liveFrame.snookered
+        ) {
+          applyFoulActionInternal('REPLAY');
+        } else {
+          applyFoulActionInternal('PLAY');
+        }
         return;
       }
 
-      // If bot has ball-in-hand (player scratch or re-spotted black tie), pick best legal D position first!
+      // If bot has ball-in-hand (player scratch, opening break, or re-spotted black tie), self-place inside D visibly!
       const workingBalls = liveFrame.balls.map((b) => ({ ...b }));
       let workingFrame: FrameState = { ...liveFrame, balls: workingBalls };
       const cue = workingBalls.find((b) => b.color === 'cue');
-      if (cue && (cue.potted || liveFrame.phase === 'BALL_IN_HAND' || liveFrame.lastFoul?.reason.startsWith('In-off'))) {
+      if (
+        cue &&
+        (cue.potted ||
+          liveFrame.shotCount === 0 ||
+          liveFrame.phase === 'BALL_IN_HAND' ||
+          liveFrame.lastFoul?.reason.startsWith('In-off'))
+      ) {
         if (cue.potted) {
           placeCueBallSafelyInD(workingBalls, cue);
         }
@@ -856,7 +871,12 @@ export function App() {
           cue.y = 0;
         }
         ballsRef.current = workingBalls.map((b) => ({ ...b }));
-        workingFrame = { ...workingFrame, balls: workingBalls };
+        workingFrame = { ...workingFrame, balls: workingBalls, phase: 'BOT_THINKING' };
+        setFrame((prev) => ({
+          ...prev,
+          balls: workingBalls.map((b) => ({ ...b })),
+          phase: 'BOT_THINKING',
+        }));
       }
 
       const botShot = chooseBotShot(workingFrame, workingFrame.botDifficulty);

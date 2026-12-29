@@ -298,8 +298,8 @@ function resolveCushionCollisions(
         const nx = dx / dist;
         const nz = dz / dist;
 
-        // Separate ball cleanly from jaw knuckle
-        const pen = minDist - dist;
+        // Separate ball cleanly from jaw knuckle with tiny epsilon so it never wedges across substeps
+        const pen = minDist - dist + 0.0004;
         b.x += nx * pen;
         b.z += nz * pen;
 
@@ -308,12 +308,21 @@ function resolveCushionCollisions(
           const impact = -vn;
           const preSpeed = Math.hypot(b.vx, b.vz);
           maxImpact = Math.max(maxImpact, impact);
-          // Real leather-wrapped pocket jaws absorb speed so firm shots don't rocket 3m back out
-          const jawRestitution = 0.34;
-          let outVx = b.vx - (1 + jawRestitution) * vn * nx;
-          let outVz = b.vz - (1 + jawRestitution) * vn * nz;
+
+          // Authentic leather-covered snooker jaw rattle: lively enough to bounce cleanly between jaws
+          // or pop back onto the playing bed instead of dying dead on first contact.
+          const jawRestitution = 0.58;
+          const tx = -nz;
+          const tz = nx;
+          const vt = b.vx * tx + b.vz * tz;
+          const newVn = impact * jawRestitution;
+          const newVt = vt * 0.86;
+          let outVx = nx * newVn + tx * newVt;
+          let outVz = nz * newVn + tz * newVt;
+
+          // Ensure a near-pocket jaw hit has enough rattle momentum to escape instead of sticking
           const postSpeed = Math.hypot(outVx, outVz);
-          const maxPost = preSpeed * 0.52;
+          const maxPost = preSpeed * 0.78;
           if (postSpeed > maxPost && postSpeed > 1e-6) {
             const s = maxPost / postSpeed;
             outVx *= s;
@@ -321,7 +330,21 @@ function resolveCushionCollisions(
           }
           b.vx = outVx;
           b.vz = outVz;
-          b.wy *= 0.55;
+          b.wy *= 0.60;
+
+          // Reflect normal rolling spin axis (matching straight rail physics) so MU_SLIDE never
+          // pulls a rattling ball backwards into the pocket jaw knuckle!
+          const prevNormalRoll = b.wx * nz - b.wz * nx;
+          const outNormalSpeed = outVx * nx + outVz * nz;
+          const outTangSpeed = outVx * tx + outVz * tz;
+          const targetNormalRoll = outNormalSpeed / BALL_RADIUS;
+          const outNormalRoll =
+            targetNormalRoll * 0.72 + (-prevNormalRoll * 0.72) * 0.28;
+          const outTangRoll =
+            (outTangSpeed / BALL_RADIUS) * 0.78 + (b.wx * nx + b.wz * nz) * 0.22;
+          b.wx = outNormalRoll * nz + outTangRoll * nx;
+          b.wz = -outNormalRoll * nx + outTangRoll * nz;
+
           collided = true;
         }
       }
@@ -475,6 +498,13 @@ export function stepPhysics(
         callbacks?.onPocket?.(b, p.id);
         pocketed = true;
         break;
+      }
+      // Subtle slate fall-off slope right inside the pocket throat so a ball cannot stall wedged in the jaws
+      if (pastEdge && d > 1e-4 && d < p.captureRadius * 1.55) {
+        const pull = 1.65 * dt;
+        b.vx -= (dx / d) * pull;
+        b.vz -= (dz / d) * pull;
+        anyMoving = true;
       }
     }
     if (pocketed) continue;
