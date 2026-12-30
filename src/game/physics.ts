@@ -168,25 +168,27 @@ export function applyCueStrike(cue: BallState, shot: ShotInput): void {
   // Base rolling angular speed tied to v0 (never unscaled speed!)
   const baseRoll = v0 / BALL_RADIUS;
 
-  // Vertical tip offset: +1 = smooth follow (~1.06x natural roll, zero rocket acceleration), 0 = center/stun, -1 = controlled screw (~-1.24x)
-  const fwdSpinFactor = shot.spinY >= 0 ? 1.06 : 1.24;
-  const fwdSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinY * fwdSpinFactor * baseRoll * (0.55 + 0.45 * cosE)));
+  // Vertical tip offset: +1 = smooth natural follow (~1.02x roll), 0 = center/stun, -1 = controlled screw (~-1.16x)
+  const fwdSpinFactor = shot.spinY >= 0 ? 1.02 : 1.16;
+  const fwdSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinY * fwdSpinFactor * baseRoll * (0.58 + 0.42 * cosE)));
 
   // Horizontal side English capped at realistic human ceiling
-  const sideSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinX * 1.15 * baseRoll));
+  const sideSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinX * 1.05 * baseRoll));
 
   // Forward roll axis: moving along +X gives wz = -v/R, moving along +Z gives wx = +v/R
   cue.wx = dirZ * fwdSpin;
   cue.wz = -dirX * fwdSpin;
 
-  // Side English (wy) for subtle smooth running/check side off cushions
+  // Side English (wy) for smooth running/check side off cushions
   cue.wy = sideSpin * (0.45 + 0.55 * cosE);
 
   // Swerve / Massé horizontal spin axis:
-  // - Dead-zero on level shots (0–4°) so side English does NOT misalign your aim!
-  // - Gentle curve at low elevation, smooth dramatic curve on true massé (40°–82°)!
-  const swerveBlend = shot.elevationDeg <= 4 ? 0 : Math.pow(sinE, 1.55);
-  const swerveSpin = Math.max(-MAX_SPIN_RAD_S * 0.9, Math.min(MAX_SPIN_RAD_S * 0.9, sideSpin * swerveBlend * 0.68));
+  // - Dead-zero on normal level/low shots (0–8°) so hard spin never causes unwanted banana curves!
+  // - Smooth progressive curve only when intentionally raising the cue (10°–82°).
+  const sin8 = Math.sin((8 * Math.PI) / 180);
+  const swerveBlend =
+    shot.elevationDeg <= 8 ? 0 : Math.pow(Math.max(0, (sinE - sin8) / (1 - sin8)), 1.65);
+  const swerveSpin = Math.max(-MAX_SPIN_RAD_S * 0.85, Math.min(MAX_SPIN_RAD_S * 0.85, sideSpin * swerveBlend * 0.65));
   cue.wx += dirX * swerveSpin;
   cue.wz += dirZ * swerveSpin;
 }
@@ -632,29 +634,33 @@ export function stepPhysics(
     b.vx += impulse * nx;
     b.vz += impulse * nz;
 
-    // Tangent throw from relative velocity & subtle side-spin gear (stays consistent across all powers)
+    // Tangent throw from relative velocity & realistic speed-scaled side-spin gear
+    // (hard phenolic impacts exhibit LESS friction throw, keeping straight hard shots true!)
     const tx = -nz;
     const tz = nx;
     const velAlongTangent = rvx * tx + rvz * tz;
-    const throwImpulse = velAlongTangent * BALL_FRICTION_THROW + (a.wy - b.wy) * BALL_RADIUS * 0.005;
+    const speedThrowScale = Math.min(1, 1.8 / Math.max(0.6, velAlongNormal));
+    const throwImpulse =
+      velAlongTangent * BALL_FRICTION_THROW * speedThrowScale +
+      (a.wy - b.wy) * BALL_RADIUS * 0.0018 * speedThrowScale;
     a.vx -= throwImpulse * tx;
     a.vz -= throwImpulse * tz;
     b.vx += throwImpulse * tx;
     b.vz += throwImpulse * tz;
 
     // Subtle opposite side-spin gear transfer
-    const transfer = (a.wy - b.wy) * 0.08;
+    const transfer = (a.wy - b.wy) * 0.06;
     a.wy -= transfer;
     b.wy += transfer;
 
     // Authentic phenolic ball-to-ball normal-plane friction:
-    // transfers a gentle realistic portion of overspin/roll into the struck ball so post-collision
-    // speed transitions smoothly into roll instead of skidding abruptly, while keeping cut angle exact!
+    // Gentle scrub on soft shots; slightly more damping on high-speed smashes so the cue ball
+    // departs smoothly without violent unnatural banana curvature.
     if (velAlongNormal > 0.12) {
       const nRollA = a.wx * nz - a.wz * nx;
       const nRollB = b.wx * nz - b.wz * nx;
-      const rollExchange = (nRollA - nRollB) * 0.06;
-      const retain = 0.96; // slight contact scrub damping on colliding balls
+      const rollExchange = (nRollA - nRollB) * 0.05;
+      const retain = Math.max(0.84, 0.94 - Math.max(0, velAlongNormal - 1.8) * 0.024);
       const nextA = nRollA * retain - rollExchange;
       const nextB = nRollB * retain + rollExchange;
       const dA = nextA - nRollA;

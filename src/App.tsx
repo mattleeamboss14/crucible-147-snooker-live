@@ -31,7 +31,7 @@ import { InstallAppButton } from './components/InstallAppButton';
 import { LearningPanel } from './components/LearningPanel';
 import { SpinElevationPad } from './components/SpinElevationPad';
 import { SnookerScene } from './game/SnookerScene';
-import { chooseBotShot, findBestDPlacementForBot, getSuggestedAimAngle } from './game/ai';
+import { chooseBotShot, findBestDPlacementForBot, getLastBotShotIntent, getSuggestedAimAngle } from './game/ai';
 import { snookerAudio } from './game/audio';
 import { BALL_HEX, BALL_RADIUS, PHYSICS_DT, TABLE_HALF_LEN, TABLE_HALF_WID } from './game/constants';
 import {
@@ -880,6 +880,13 @@ export function App() {
       }
 
       const botShot = chooseBotShot(workingFrame, workingFrame.botDifficulty);
+      const intent = getLastBotShotIntent();
+      if (intent) {
+        setFrame((prev) => ({
+          ...prev,
+          bannerMessage: `${prev.playerNames[1]} · ${intent}`,
+        }));
+      }
       setShotInput(botShot);
       fireTimer = window.setTimeout(() => {
         const current = frameRef.current;

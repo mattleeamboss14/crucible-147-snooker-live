@@ -174,21 +174,21 @@ export const BALL_LABELS: Record<BallColorName, string> = {
   black: 'Black',
 };
 
-// Physics tuning (sub-stepped at 480Hz for zero tunneling even at 8.8 m/s breaks!)
+// Physics tuning (sub-stepped at 480Hz for zero tunneling even on firm break-offs!)
 export const PHYSICS_DT = 1 / 480;
 export const GRAVITY = 9.81;
-export const MAX_SHOT_SPEED = 8.8; // m/s (full pro tournament break & deep screw power!)
-export const MIN_SHOT_SPEED = 0.28;
-export const POWER_CURVE_EXP = 1.48; // smooth fine control at low/medium pull + explosive top end
-export const MU_SLIDE = 0.20;      // authentic Strachan No.10 100% wool cloth sliding friction
-export const MU_ROLL = 0.0168;     // slightly rougher real-life wool baize rolling resistance
-export const MU_SPIN_DECAY = 1.75; // natural wool nap grip on side spin
-export const BALL_RESTITUTION = 0.92; // authentic Aramith phenolic snooker ball energy transfer (weighty, not pinball)
-export const CUSHION_RESTITUTION = 0.71; // authentic Northern rubber rebound without excessive bounce
-export const BALL_FRICTION_THROW = 0.022;
+export const MAX_SHOT_SPEED = 6.9; // m/s (authentic ~15.4 mph pro break-off & full deep-screw power)
+export const MIN_SHOT_SPEED = 0.26;
+export const POWER_CURVE_EXP = 1.45; // silky fine control at low/medium pull + crisp top end
+export const MU_SLIDE = 0.17;      // authentic Strachan No.10 cloth sliding friction (smooth, natural curve)
+export const MU_ROLL = 0.0152;     // true Crucible wool baize rolling resistance
+export const MU_SPIN_DECAY = 1.45; // smooth natural side-spin decay along long shots
+export const BALL_RESTITUTION = 0.935; // crisp Aramith Pro-Cup phenolic energy transfer
+export const CUSHION_RESTITUTION = 0.72; // authentic Northern rubber rebound
+export const BALL_FRICTION_THROW = 0.016; // realistic phenolic cut-induced throw
 export const SIDE_SPIN_CUSHION_FACTOR = 0.135; // smooth running/check side without rocket kicks
-export const MAX_SPIN_RAD_S = 165; // realistic pro spin ceiling (~26 rev/s, never 90 rev/s!)
-export const MASSE_CURVE_GAIN = 0.30;
-export const SLEEP_SPEED = 0.016;
-export const SLEEP_SPIN = 0.26;
+export const MAX_SPIN_RAD_S = 135; // realistic pro peak spin (~21.5 rev/s)
+export const MASSE_CURVE_GAIN = 0.28;
+export const SLEEP_SPEED = 0.015;
+export const SLEEP_SPIN = 0.24;
 export const MISS_CAP = 3;

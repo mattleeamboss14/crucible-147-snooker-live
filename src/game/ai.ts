@@ -503,49 +503,77 @@ function evaluateNextShotPosition(
   let bonus = best.score * (masterControl ? 1.85 : 1.45) + railPenalty;
 
   if (masterControl) {
-    // 1. Reward landing with an ideal controlled natural angle (avoid trapped dead-straight shots)
-    if (best.alignment >= 0.72 && best.alignment <= 0.96) {
-      bonus += 1.35;
+    // 1. Reward landing with an ideal controlled natural angle (15°-32°) instead of dead-straight or thin cuts
+    if (best.alignment >= 0.84 && best.alignment <= 0.97) {
+      bonus += 1.65;
+    } else if (best.alignment >= 0.72 && best.alignment <= 0.98) {
+      bonus += 1.05;
     } else if (best.alignment > 0.992 && redsLeft > 1) {
-      bonus -= 0.45; // dead straight limits next-ball angle choices
+      bonus -= 0.55; // dead straight limits next-ball angle choices
+    } else if (best.alignment < 0.62) {
+      bonus -= 1.25; // avoid awkward steep cuts during a break
     }
 
-    // 2. Reward short-to-medium crisp cue-ball distance to the next ball (pinpoint pace control!)
-    if (best.cgDist <= 0.75) {
-      bonus += 1.25;
-    } else if (best.cgDist <= 1.25) {
-      bonus += 0.55;
-    } else if (best.cgDist > 2.0) {
-      bonus -= 0.85;
+    // 2. Reward short-to-medium crisp cue-ball distance to the next ball (pinpoint Ronnie/Ding pace control!)
+    if (best.cgDist <= 0.62) {
+      bonus += 1.55;
+    } else if (best.cgDist <= 0.98) {
+      bonus += 0.95;
+    } else if (best.cgDist <= 1.35) {
+      bonus += 0.35;
+    } else if (best.cgDist > 1.95) {
+      bonus -= 1.15;
     }
 
-    // 3. Reward multiple open backup pots so Ronnie ALWAYS has a continuation!
-    const backupCount = Math.min(3, Math.max(0, nextCands.length - 1));
-    bonus += backupCount * 0.60;
+    // 3. Reward multiple open backup pots so Ronnie ALWAYS has a smooth continuation!
+    const backupCount = Math.min(4, Math.max(0, nextCands.length - 1));
+    bonus += backupCount * 0.65;
 
-    // 4. Strong preference for Black (7) & Pink (6) high-scoring century loops when reds remain!
+    // 4. Right-side-of-the-colour check: reward approaching Black/Pink from the side that faces the open reds!
+    if (nextPreferValue && redsLeft > 1 && (best.target.color === 'black' || best.target.color === 'pink')) {
+      const openReds = postBalls.filter((b) => !b.potted && b.color === 'red' && b.x > 0.35);
+      if (openReds.length > 0) {
+        const avgRedZ = openReds.reduce((s, r) => s + r.z, 0) / openReds.length;
+        const avgRedX = openReds.reduce((s, r) => s + r.x, 0) / openReds.length;
+        const sameHalfZ = Math.abs(avgRedZ) > 0.08 && Math.sign(cue.z - best.target.z) === Math.sign(avgRedZ - best.target.z);
+        if (sameHalfZ) bonus += 0.85;
+        if (avgRedX > 0.95 && cue.x > 0.72) bonus += 0.65;
+      }
+    }
+
+    // 5. Strong preference for Black (7) & Pink (6) high-scoring century loops when reds remain!
     if (nextPreferValue) {
-      if (best.target.color === 'black') bonus += 2.6;
-      else if (best.target.color === 'pink') bonus += 2.0;
-      else if (best.target.color === 'blue') bonus += 1.1;
-      if (cue.x > 0.62) bonus += 0.9; // stay in the scoring end!
+      if (best.target.color === 'black') bonus += 2.9;
+      else if (best.target.color === 'pink') bonus += 2.25;
+      else if (best.target.color === 'blue') bonus += 1.25;
+      if (cue.x > 0.68) bonus += 1.05; // stay tight in the scoring end!
     } else if (redsLeft > 0 && frame.targetPhase === 'COLOR') {
-      // Returning from colour onto a red: stay close to the heart of the reds!
-      if (cue.x > 0.45) bonus += 0.75;
+      // Returning from colour onto a red: stay close to the heart of the reds & Black/Pink spots!
+      if (cue.x > 0.55) bonus += 0.95;
+      const nearbyReds = postBalls.filter(
+        (b) => !b.potted && b.color === 'red' && Math.hypot(b.x - best.target.x, b.z - best.target.z) < 0.75
+      ).length;
+      bonus += Math.min(3, nearbyReds) * 0.30;
     }
 
-    // 5. Reward gently keeping the break flowing on Black/Pink
+    // 6. Reward keeping the break flowing on Black/Pink
     if (pottedColor === 'black' && frame.targetPhase === 'COLOR') {
-      bonus += 1.4;
+      bonus += 1.55;
     } else if (pottedColor === 'pink' && frame.targetPhase === 'COLOR') {
-      bonus += 0.85;
+      bonus += 0.95;
     }
   } else {
+    if (best.alignment >= 0.78 && best.alignment <= 0.98) {
+      bonus += 0.65;
+    }
+    if (best.cgDist <= 0.85) {
+      bonus += 0.55;
+    }
     if (nextPreferValue && (best.target.color === 'black' || best.target.color === 'pink')) {
-      bonus += 1.8;
+      bonus += 2.0;
     }
     if (pottedColor === 'black' && frame.targetPhase === 'COLOR') {
-      bonus += 0.9;
+      bonus += 1.0;
     }
   }
   return bonus;
@@ -691,20 +719,38 @@ function chooseSelbySafetyShot(
     }
     score += minTargetDist * 58;
 
-    // 4. Classic Selby baulk-cushion tuck!
+    // 4. Classic Selby baulk-cushion tuck & freeze reward!
     if (postCue.x < BAULK_X) {
-      score += 85;
-      if (postCue.x < -TABLE_HALF_LEN + 0.30) score += 75;
+      score += 95;
+      const distBaulkWall = postCue.x + TABLE_HALF_LEN;
+      if (distBaulkWall <= 0.30) score += 85;
+      if (distBaulkWall <= 0.14) score += 110; // tight on the baulk cushion!
+    } else if (postCue.x > -0.55 && postCue.x < 0.75 && !snookeredOpp && oppPots.length > 0) {
+      // Avoid stranding the white awkwardly in open mid-table with pots available
+      score -= 65;
     }
 
-    // 5. Partial snooker / tough bridge bonus behind a colour
+    // 5. Partial snooker / hiding behind colours (Yellow/Green/Brown/Blue/Pink/Black)
     for (const col of r.balls) {
       if (col.potted || col.color === 'cue' || oppLegal.includes(col.color)) continue;
       const dCol = Math.hypot(col.x - postCue.x, col.z - postCue.z);
-      if (dCol < 0.32 && col.x > postCue.x - 0.02) {
-        score += 48;
+      if (dCol < 0.34 && col.x > postCue.x - 0.02) {
+        score += 55;
       }
     }
+    if (!snookeredOpp && oppTargets.length > 0) {
+      let blockedCount = 0;
+      for (const ot of oppTargets.slice(0, 6)) {
+        if (!isPathClear(r.balls, postCue.x, postCue.z, ot.x, ot.z, new Set([postCue.id, ot.id]), 0.008)) {
+          blockedCount++;
+        }
+      }
+      score += Math.min(4, blockedCount) * 32;
+    }
+
+    // 6. Avoid finishing right next to an open corner pocket jaw (invites unlucky cue-ball in-offs)
+    const nearPocket = POCKETS.some((p) => Math.hypot(postCue.x - p.x, postCue.z - p.z) < 0.22);
+    if (nearPocket) score -= 90;
 
     scored.push({ shot, score });
   };
@@ -721,8 +767,8 @@ function chooseSelbySafetyShot(
       const edgeSign = r.z >= 0 ? 1 : -1;
       for (const edgeFrac of [0.55, 0.72, 0.85]) {
         const aim = baseAng + edgeSign * Math.asin(Math.min(0.95, (BALL_DIAMETER * edgeFrac) / dist));
-        for (const pwr of [0.52, 0.60, 0.68]) {
-          evalCandidate({ aimAngle: aim, power: pwr, spinX: edgeSign * 0.25, spinY: 0, elevationDeg: 0 }, 10);
+        for (const pwr of [0.54, 0.62, 0.70]) {
+          evalCandidate({ aimAngle: aim, power: pwr, spinX: edgeSign * 0.25, spinY: -0.08, elevationDeg: 0 }, 10);
         }
       }
     }
@@ -736,14 +782,14 @@ function chooseSelbySafetyShot(
       }))
       .sort((a, b) => (a.clear === b.clear ? a.dist - b.dist : a.clear ? -1 : 1));
 
-    const reachable = sortedTargets.filter((x) => x.clear).slice(0, isAggressiveSnooker ? 5 : 3);
+    const reachable = sortedTargets.filter((x) => x.clear).slice(0, isAggressiveSnooker ? 6 : 4);
     for (const { t, dist } of reachable) {
       const baseAng = Math.atan2(t.z - cue.z, t.x - cue.x);
       const maxEdgeAngle = Math.asin(Math.min(0.96, (BALL_DIAMETER * 0.90) / Math.max(BALL_DIAMETER, dist)));
       const edgeFracs = isAggressiveSnooker
-        ? [-0.90, -0.70, -0.45, 0, 0.45, 0.70, 0.90]
-        : [-0.82, -0.52, 0.52, 0.82];
-      const powers = isAggressiveSnooker ? [0.24, 0.36, 0.50, 0.62] : [0.28, 0.44, 0.58];
+        ? [-0.90, -0.72, -0.50, 0, 0.50, 0.72, 0.90]
+        : [-0.84, -0.58, -0.32, 0.32, 0.58, 0.84];
+      const powers = isAggressiveSnooker ? [0.20, 0.30, 0.42, 0.54, 0.66] : [0.24, 0.36, 0.50, 0.62];
 
       for (const frac of edgeFracs) {
         for (const pwr of powers) {
@@ -751,7 +797,7 @@ function chooseSelbySafetyShot(
             aimAngle: baseAng + frac * maxEdgeAngle,
             power: pwr,
             spinX: 0,
-            spinY: frac === 0 ? -0.35 : 0.15,
+            spinY: frac === 0 ? -0.35 : 0.12,
             elevationDeg: 0,
           });
         }
@@ -836,24 +882,32 @@ function triRandom(): number {
   return (Math.random() + Math.random()) * 0.5 - 0.5;
 }
 
+let lastBotIntent = '';
+
+export function getLastBotShotIntent(): string {
+  return lastBotIntent;
+}
+
 function getShotAimNoiseRad(difficulty: BotDifficulty, shotDist: number, alignment: number): number {
-  const longNorm = Math.max(0, (shotDist - 0.65) / 2.2); // 0 on short tap-ins, ~0.5 mid, ~1.1+ full table
-  const longCurve = longNorm * longNorm * 1.15 + longNorm * 0.55;
-  const cutMult = 1 + Math.max(0, 1 - alignment) * 0.95;
+  const longNorm = Math.max(0, (shotDist - 0.72) / 2.2); // 0 on short tap-ins, ~0.48 mid, ~1.05+ full table
+  const longCurve = longNorm * longNorm * 0.95 + longNorm * 0.45;
+  const cutMult = 1 + Math.max(0, 1 - alignment) * 0.78;
 
   switch (difficulty) {
     case 'RONNIE':
-      // Deadly short & mid (~98% short, ~88% mid), realistically missable on 3m long cuts (~60-70%)
-      return (0.00025 + longCurve * 0.0054) * cutMult;
+      // "The Rocket": lethal short/mid (~99% short, ~95% mid), strong long potting (~80-86%)
+      return (0.00010 + longCurve * 0.0024) * cutMult;
     case 'SELBY':
-      return (0.00045 + longCurve * 0.0066) * cutMult;
+      // "The Jester": ruthless match-play accuracy & granite composure
+      return (0.00018 + longCurve * 0.0031) * cutMult;
     case 'HARD':
-      return (0.0009 + longCurve * 0.0085) * cutMult;
+      // Seasoned Crucible tour pro
+      return (0.00038 + longCurve * 0.0042) * cutMult;
     case 'MEDIUM':
-      return (0.0025 + longCurve * 0.0115) * cutMult;
+      return (0.0022 + longCurve * 0.0095) * cutMult;
     case 'EASY':
     default:
-      return (0.0052 + longCurve * 0.0165) * cutMult;
+      return (0.0048 + longCurve * 0.0145) * cutMult;
   }
 }
 
@@ -987,6 +1041,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
 
   // --- Opening Break-Off Shot: ALL bots play an authentic pro break-off returning to baulk! ---
   if (frame.shotCount === 0) {
+    lastBotIntent = 'Opening break-off from the D';
     return chooseProBreakOffShot(frame, cue, legalColors, difficulty);
   }
 
@@ -1004,6 +1059,8 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
       const best = cands[0];
       const shotDist = best.cgDist + best.tpDist;
       const noise = getShotAimNoiseRad('EASY', shotDist, best.alignment);
+      const colorWord = best.target.color.charAt(0).toUpperCase() + best.target.color.slice(1);
+      lastBotIntent = `Potting ${colorWord}`;
       return {
         aimAngle: best.aimAngle + triRandom() * 2 * noise,
         power: Math.max(0.18, Math.min(0.75, best.basePower + triRandom() * 0.04)),
@@ -1012,6 +1069,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
         elevationDeg: 0,
       };
     }
+    lastBotIntent = 'Playing safety';
     const safety = chooseSelbySafetyShot(frame, cue, legalColors, false);
     return {
       ...safety,
@@ -1072,19 +1130,20 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
   const maxCands =
     difficulty === 'RONNIE' ? 12 : difficulty === 'HARD' ? 8 : difficulty === 'SELBY' ? 7 : 6;
 
-  // Ronnie / Ding Junhui economy plans: prioritize dead-weight roll, gentle stun, and soft follow/screw
+  // Ronnie / Ding Junhui economy plans: prioritize dead-weight roll, gentle stun, and short screw/follow
   // over smashing the cue ball around the whole table!
   const spinPowerPlans: Array<{ pMul: number; spinY: number; spinX?: number }> =
     difficulty === 'RONNIE'
       ? [
-          { pMul: 0.72, spinY: 0.14, spinX: 0 },     // silky dead-weight roll (minimal white travel!)
-          { pMul: 0.82, spinY: -0.32, spinX: 0 },    // soft stun hold
+          { pMul: 0.64, spinY: 0.10, spinX: 0 },     // feather-light dead-weight roll
+          { pMul: 0.74, spinY: 0.14, spinX: 0 },     // silky natural roll (minimal white travel!)
+          { pMul: 0.80, spinY: -0.34, spinX: 0 },    // soft stun hold
           { pMul: 0.88, spinY: -0.68, spinX: 0 },    // controlled screw back
           { pMul: 0.94, spinY: -0.05, spinX: 0 },    // natural gentle stun-roll
-          { pMul: 0.98, spinY: 0.30, spinX: 0 },     // smooth controlled follow
-          { pMul: 1.06, spinY: 0.54, spinX: 0 },     // medium follow when needed
-          { pMul: 0.92, spinY: 0.08, spinX: -0.45 }, // gentle left check/running side
-          { pMul: 0.92, spinY: 0.08, spinX: 0.45 },  // gentle right check/running side
+          { pMul: 1.00, spinY: 0.28, spinX: 0 },     // smooth controlled follow
+          { pMul: 1.08, spinY: 0.52, spinX: 0 },     // medium follow when needed
+          { pMul: 0.90, spinY: 0.06, spinX: -0.42 }, // gentle left check/running side
+          { pMul: 0.90, spinY: 0.06, spinX: 0.42 },  // gentle right check/running side
         ]
       : difficulty === 'MEDIUM'
       ? [
@@ -1093,9 +1152,9 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
           { pMul: 1.02, spinY: 0.42 },
         ]
       : [
-          { pMul: 0.78, spinY: -0.35 },
-          { pMul: 0.90, spinY: -0.08 },
-          { pMul: 0.98, spinY: 0.28 },
+          { pMul: 0.74, spinY: -0.32 },
+          { pMul: 0.86, spinY: -0.08 },
+          { pMul: 0.96, spinY: 0.26 },
           { pMul: 1.06, spinY: 0.50 },
         ];
 
@@ -1106,6 +1165,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
     posScore: number;
     potQuality: number;
     shotDist: number;
+    targetColor: BallColorName;
   } | null = null;
 
   for (let idx = 0; idx < Math.min(candidates.length, maxCands); idx++) {
@@ -1133,7 +1193,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
       let travelPenalty = 0;
       if (redsLeft > 0) {
         if (travel <= 0.75) {
-          travelPenalty = -0.9; // bonus for tight, effortless control!
+          travelPenalty = -0.95; // bonus for tight, effortless control!
         } else if (travel <= 1.15) {
           travelPenalty = (travel - 0.75) * 2.1;
         } else if (travel <= 1.75) {
@@ -1148,11 +1208,10 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
           travelPenalty += 0.9;
         }
       } else if (travel > 1.65) {
-        // Even on colors clearance, keep the white controlled
         travelPenalty = (travel - 1.65) * 2.6;
       }
 
-      const travelWeight = isRonnie ? 1.15 : difficulty === 'MEDIUM' ? 0.75 : 1.0;
+      const travelWeight = isRonnie ? 1.20 : difficulty === 'MEDIUM' ? 0.75 : 1.05;
       const posScore =
         evaluateNextShotPosition(
           frame,
@@ -1171,13 +1230,14 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
           posScore,
           potQuality: cand.alignment,
           shotDist,
+          targetColor: cand.target.color,
         };
       }
     }
     // Early exit once a crisp, low-travel Black/Pink loop is found
     if (bestChoice) {
-      if (isRonnie && bestChoice.posScore >= 11.2 && idx >= 4) break;
-      if (!isRonnie && bestChoice.posScore >= 4.8 && idx >= 2) break;
+      if (isRonnie && bestChoice.posScore >= 12.2 && idx >= 4) break;
+      if (!isRonnie && bestChoice.posScore >= 5.4 && idx >= 2) break;
     }
   }
 
@@ -1194,6 +1254,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
             posScore: cand.score,
             potQuality: cand.alignment,
             shotDist,
+            targetColor: cand.target.color,
           };
           break;
         }
@@ -1202,25 +1263,44 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
     }
   }
 
+  // Tactical safety refusal: Selby & Hard refuse low-percentage long pots with dead leaves!
+  if (
+    bestChoice &&
+    (difficulty === 'SELBY' || difficulty === 'HARD') &&
+    redsLeft > 2 &&
+    bestChoice.shotDist > 1.85 &&
+    bestChoice.posScore < (difficulty === 'SELBY' ? -1.4 : -2.2)
+  ) {
+    lastBotIntent = difficulty === 'SELBY' ? 'Playing granite safety' : 'Choosing safety over risky pot';
+    return chooseSelbySafetyShot(frame, cue, legalColors, difficulty === 'SELBY');
+  }
+
   if (bestChoice) {
     const aimNoise = getShotAimNoiseRad(difficulty, bestChoice.shotDist, bestChoice.potQuality);
     const powerNoise =
       difficulty === 'RONNIE'
-        ? 0.008
+        ? 0.004
         : difficulty === 'SELBY'
-        ? 0.010
+        ? 0.005
         : difficulty === 'HARD'
-        ? 0.014
-        : 0.028;
+        ? 0.008
+        : 0.024;
+
+    const colorWord = bestChoice.targetColor.charAt(0).toUpperCase() + bestChoice.targetColor.slice(1);
+    lastBotIntent =
+      frame.currentBreak >= 15
+        ? `Break ${frame.currentBreak} · ${colorWord}`
+        : `Potting ${colorWord}`;
 
     return {
       ...bestChoice.shot,
       aimAngle: bestChoice.shot.aimAngle + triRandom() * 2 * aimNoise,
-      power: Math.max(0.18, Math.min(0.82, bestChoice.shot.power + triRandom() * 2 * powerNoise)),
+      power: Math.max(0.18, Math.min(0.80, bestChoice.shot.power + triRandom() * 2 * powerNoise)),
     };
   }
 
   // --- No clean pot available: Defensive / Snooker Shot ---
+  lastBotIntent = difficulty === 'SELBY' ? 'Hunting a snooker' : 'Playing tactical safety';
   if (difficulty === 'SELBY') {
     return chooseSelbySafetyShot(frame, cue, legalColors, true);
   }
