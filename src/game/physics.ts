@@ -168,27 +168,28 @@ export function applyCueStrike(cue: BallState, shot: ShotInput): void {
   // Base rolling angular speed tied to v0 (never unscaled speed!)
   const baseRoll = v0 / BALL_RADIUS;
 
-  // Vertical tip offset: +1 = smooth natural follow (~1.02x roll), 0 = center/stun, -1 = controlled screw (~-1.16x)
-  const fwdSpinFactor = shot.spinY >= 0 ? 1.02 : 1.16;
+  // Vertical tip offset (solid sphere w = 2.5 * (h/R) * (v0/R)):
+  // +1 = strong authentic follow (~1.38x natural roll), 0 = center/stun, -1 = crisp pro screw (~-1.62x)
+  const fwdSpinFactor = shot.spinY >= 0 ? 1.38 : 1.62;
   const fwdSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinY * fwdSpinFactor * baseRoll * (0.58 + 0.42 * cosE)));
 
-  // Horizontal side English capped at realistic human ceiling
-  const sideSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinX * 1.05 * baseRoll));
+  // Horizontal side English for unmistakable running/check side off cushions
+  const sideSpin = Math.max(-MAX_SPIN_RAD_S, Math.min(MAX_SPIN_RAD_S, shot.spinX * 1.45 * baseRoll));
 
   // Forward roll axis: moving along +X gives wz = -v/R, moving along +Z gives wx = +v/R
   cue.wx = dirZ * fwdSpin;
   cue.wz = -dirX * fwdSpin;
 
-  // Side English (wy) for smooth running/check side off cushions
+  // Side English (wy) for authentic running/check side off cushions
   cue.wy = sideSpin * (0.45 + 0.55 * cosE);
 
   // Swerve / Massé horizontal spin axis:
   // - Dead-zero on normal level/low shots (0–8°) so hard spin never causes unwanted banana curves!
-  // - Smooth progressive curve only when intentionally raising the cue (10°–82°).
+  // - Smooth expressive curve when intentionally raising the cue (10°–82°).
   const sin8 = Math.sin((8 * Math.PI) / 180);
   const swerveBlend =
-    shot.elevationDeg <= 8 ? 0 : Math.pow(Math.max(0, (sinE - sin8) / (1 - sin8)), 1.65);
-  const swerveSpin = Math.max(-MAX_SPIN_RAD_S * 0.85, Math.min(MAX_SPIN_RAD_S * 0.85, sideSpin * swerveBlend * 0.65));
+    shot.elevationDeg <= 8 ? 0 : Math.pow(Math.max(0, (sinE - sin8) / (1 - sin8)), 1.55);
+  const swerveSpin = Math.max(-MAX_SPIN_RAD_S * 0.90, Math.min(MAX_SPIN_RAD_S * 0.90, sideSpin * swerveBlend * 0.82));
   cue.wx += dirX * swerveSpin;
   cue.wz += dirZ * swerveSpin;
 }
@@ -242,10 +243,10 @@ function resolveCushionCollisions(
           // Reflect normal velocity with smooth snooker rubber restitution
           const newVn = impact * CUSHION_RESTITUTION;
 
-          // Smooth, bounded side-spin running/check angle shift (never launches faster than arriving!)
-          const maxSpinDelta = Math.max(0.08, preSpeed * 0.28);
+          // Authentic side-spin running/check angle shift (never launches faster than arriving!)
+          const maxSpinDelta = Math.max(0.12, preSpeed * 0.48);
           const rawSpinDelta =
-            Math.min(1, impact / 0.8) * b.wy * BALL_RADIUS * SIDE_SPIN_CUSHION_FACTOR;
+            Math.min(1, impact / 0.65) * b.wy * BALL_RADIUS * SIDE_SPIN_CUSHION_FACTOR;
           const spinEffect = Math.max(-maxSpinDelta, Math.min(maxSpinDelta, rawSpinDelta));
           const newVt = vt * 0.90 - spinEffect;
 
@@ -254,7 +255,7 @@ function resolveCushionCollisions(
 
           // Strict energy-dissipation guarantee: cushion bounces ALWAYS lose speed smoothly
           const postSpeed = Math.hypot(outVx, outVz);
-          const maxPostSpeed = preSpeed * 0.88;
+          const maxPostSpeed = preSpeed * 0.90;
           if (postSpeed > maxPostSpeed && postSpeed > 1e-6) {
             const scale = maxPostSpeed / postSpeed;
             outVx *= scale;
@@ -263,7 +264,7 @@ function resolveCushionCollisions(
 
           b.vx = outVx;
           b.vz = outVz;
-          b.wy *= 0.62;
+          b.wy *= 0.72;
 
           // Reflect normal rolling spin axis cleanly off the elevated cushion nose!
           // Without this, a rolling ball rebounds with backwards spin and MU_SLIDE kills ~60–70% of its speed!
@@ -461,9 +462,9 @@ export function stepPhysics(
         b.wz = -b.vx / BALL_RADIUS;
       }
 
-      // Decay vertical-axis side English (wy)
+      // Decay vertical-axis side English (wy) slowly like real brushed Strachan No.10 cloth
       if (Math.abs(b.wy) > 0.001) {
-        const wyDecel = MU_SPIN_DECAY * dt * 28;
+        const wyDecel = MU_SPIN_DECAY * dt * 11;
         if (Math.abs(b.wy) <= wyDecel) b.wy = 0;
         else b.wy -= Math.sign(b.wy) * wyDecel;
       }
@@ -660,7 +661,7 @@ export function stepPhysics(
       const nRollA = a.wx * nz - a.wz * nx;
       const nRollB = b.wx * nz - b.wz * nx;
       const rollExchange = (nRollA - nRollB) * 0.05;
-      const retain = Math.max(0.84, 0.94 - Math.max(0, velAlongNormal - 1.8) * 0.024);
+      const retain = Math.max(0.88, 0.96 - Math.max(0, velAlongNormal - 2.2) * 0.018);
       const nextA = nRollA * retain - rollExchange;
       const nextB = nRollB * retain + rollExchange;
       const dA = nextA - nRollA;

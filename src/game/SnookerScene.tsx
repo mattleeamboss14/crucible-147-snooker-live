@@ -2174,16 +2174,16 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
         const dirX = Math.cos(sIn.aimAngle);
         const dirZ = Math.sin(sIn.aimAngle);
 
-        const basePull = livePull * 0.24 + (sIn.elevationDeg > 30 ? 0.22 : 0);
+        const basePull = livePull * 0.18 + (sIn.elevationDeg > 30 ? 0.22 : 0);
         const elevLift = (sIn.elevationDeg / 82) * 0.56;
 
         if (viewTilt >= 0) {
           const t = viewTilt;
-          const pos0x = cue.x - dirX * (1.38 + basePull);
-          const pos0y = 0.49 + elevLift;
-          const pos0z = cue.z - dirZ * (1.38 + basePull);
-          const look0x = cue.x + dirX * 0.92;
-          const look0z = cue.z + dirZ * 0.92;
+          const pos0x = cue.x - dirX * (0.94 + basePull);
+          const pos0y = 0.36 + elevLift;
+          const pos0z = cue.z - dirZ * (0.94 + basePull);
+          const look0x = cue.x + dirX * 1.12;
+          const look0z = cue.z + dirZ * 1.12;
 
           if (t < 0.005) {
             desiredPos.set(pos0x, pos0y, pos0z);
@@ -2240,15 +2240,15 @@ export const SnookerScene: React.FC<SnookerSceneProps> = ({
           }
         } else {
           const t = -viewTilt;
-          const distBack = 1.38 + t * 1.62 + basePull;
-          const height = 0.49 + t * 1.46 + elevLift;
+          const distBack = 0.94 + t * 1.86 + basePull;
+          const height = 0.36 + t * 1.56 + elevLift;
           desiredPos.set(
             cue.x - dirX * distBack,
             height,
             cue.z - dirZ * distBack
           );
-          const aimLookX = cue.x + dirX * 0.92;
-          const aimLookZ = cue.z + dirZ * 0.92;
+          const aimLookX = cue.x + dirX * 1.12;
+          const aimLookZ = cue.z + dirZ * 1.12;
           desiredLook.set(
             aimLookX * (1 - t * 0.72),
             0.02,
