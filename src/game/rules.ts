@@ -312,54 +312,162 @@ export function placeCueBallSafelyInD(balls: BallState[], cue: BallState): void 
   cue.pocketId = null;
 }
 
-function isLineBlocked(balls: BallState[], x1: number, z1: number, x2: number, z2: number, ignoreIds: Set<string>): boolean {
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  const lenSq = dx * dx + dz * dz;
-  if (lenSq < 1e-8) return false;
-  const blockDistSq = (BALL_DIAMETER - 0.002) * (BALL_DIAMETER - 0.002);
+function rayCircleHitDist(
+  vx: number,
+  vz: number,
+  dSq: number,
+  rSq: number,
+  ux: number,
+  uz: number
+): number {
+  if (dSq <= rSq) return 0;
+  const proj = vx * ux + vz * uz;
+  if (proj <= 0) return Infinity;
+  const disc = proj * proj - (dSq - rSq);
+  if (disc <= 0) return Infinity;
+  return proj - Math.sqrt(disc);
+}
 
-  for (const b of balls) {
-    if (b.potted || ignoreIds.has(b.id)) continue;
-    const t = Math.max(0, Math.min(1, ((b.x - x1) * dx + (b.z - z1) * dz) / lenSq));
-    if (t <= 0.02 || t >= 0.98) continue;
-    const px = x1 + t * dx;
-    const pz = z1 + t * dz;
-    const ex = b.x - px;
-    const ez = b.z - pz;
-    if (ex * ex + ez * ez < blockDistSq) return true;
+function subtractAngleInterval(
+  intervals: Array<[number, number]>,
+  cutLo: number,
+  cutHi: number,
+  minGap: number
+): Array<[number, number]> {
+  if (cutLo >= cutHi) return intervals;
+  const next: Array<[number, number]> = [];
+  for (const [lo, hi] of intervals) {
+    if (cutHi <= lo || cutLo >= hi) {
+      next.push([lo, hi]);
+      continue;
+    }
+    if (cutLo - lo > minGap) next.push([lo, cutLo]);
+    if (hi - cutHi > minGap) next.push([cutHi, hi]);
   }
-  return false;
+  return next;
+}
+
+/**
+ * Exact 2D swept-circle angular-interval snooker check across ALL remaining legal object balls.
+ * Returns true ONLY if NO straight line from `cue` can reach ANY edge or center of ANY legal ball
+ * without striking another ball first (no ray-sampling gaps or relative-distance cutoffs).
+ */
+export function isCueSnookeredFromBalls(
+  balls: BallState[],
+  cue: BallState,
+  legalColors: BallColorName[],
+  blockerMargin = 0.0015,
+  targetMargin = 0.0005,
+  minGapRad = 0.0004
+): boolean {
+  const targets = balls.filter((b) => !b.potted && legalColors.includes(b.color));
+  if (targets.length === 0) return false;
+
+  const rT = Math.max(0.001, BALL_DIAMETER - targetMargin);
+  const rTSq = rT * rT;
+  const rB = Math.max(0.001, BALL_DIAMETER - blockerMargin);
+  const rBSq = rB * rB;
+
+  for (const t of targets) {
+    const tx = t.x - cue.x;
+    const tz = t.z - cue.z;
+    const dTSq = tx * tx + tz * tz;
+    const dT = Math.sqrt(dTSq);
+    if (dT <= rT + 0.0005) return false; // touching / immediately reachable
+
+    const ux0 = tx / dT;
+    const uz0 = tz / dT;
+    const px0 = -uz0;
+    const pz0 = ux0;
+
+    const alphaT = Math.asin(Math.min(1, rT / dT));
+    let uncovered: Array<[number, number]> = [[-alphaT, alphaT]];
+
+    for (const b of balls) {
+      if (b.potted || b.id === cue.id || b.id === t.id) continue;
+      if (uncovered.length === 0) break;
+
+      const bx = b.x - cue.x;
+      const bz = b.z - cue.z;
+      const lx = bx * ux0 + bz * uz0;
+      const lz = bx * px0 + bz * pz0;
+      const dBSq = lx * lx + lz * lz;
+      const dB = Math.sqrt(dBSq);
+      // Blocker's nearest point is strictly beyond target center -> cannot hit blocker before target
+      if (dB - rB >= dT) continue;
+
+      const blocks = (phi: number): boolean => {
+        const ux = Math.cos(phi);
+        const uz = Math.sin(phi);
+        const sB = rayCircleHitDist(lx, lz, dBSq, rBSq, ux, uz);
+        if (!Number.isFinite(sB)) return false;
+        const sT = rayCircleHitDist(dT, 0, dTSq, rTSq, ux, uz);
+        return sB < sT;
+      };
+
+      const alphaB = dB <= rB ? Math.PI : Math.asin(Math.min(1, rB / dB));
+      const baseTheta = dB <= rB ? 0 : Math.atan2(lz, lx);
+      const cuts: Array<[number, number]> = [];
+
+      for (const shift of [0, -Math.PI * 2, Math.PI * 2]) {
+        const bLo = baseTheta + shift - alphaB;
+        const bHi = baseTheta + shift + alphaB;
+        if (bHi <= -alphaT || bLo >= alphaT) continue;
+
+        for (const [lo, hi] of uncovered) {
+          const ovLo = Math.max(lo, bLo);
+          const ovHi = Math.min(hi, bHi);
+          const span = ovHi - ovLo;
+          if (span <= minGapRad * 0.25) continue;
+
+          const eps = Math.min(1e-5, span * 0.1);
+          const segBounds = [ovLo + eps, ovLo + span * 0.25, ovLo + span * 0.5, ovLo + span * 0.75, ovHi - eps];
+          const segBlocked = segBounds.map(blocks);
+
+          for (let s = 0; s < 4; s++) {
+            const a = s === 0 ? ovLo : segBounds[s];
+            const c = s === 3 ? ovHi : segBounds[s + 1];
+            const ba = segBlocked[s];
+            const bc = segBlocked[s + 1];
+            if (ba && bc) {
+              cuts.push([a, c]);
+            } else if (ba !== bc) {
+              let mLo = segBounds[s];
+              let mHi = segBounds[s + 1];
+              for (let iter = 0; iter < 12; iter++) {
+                const mid = (mLo + mHi) * 0.5;
+                if (blocks(mid) === ba) mLo = mid;
+                else mHi = mid;
+              }
+              const cross = (mLo + mHi) * 0.5;
+              if (ba) cuts.push([a, cross]);
+              else cuts.push([cross, c]);
+            }
+          }
+        }
+      }
+
+      for (const [cLo, cHi] of cuts) {
+        uncovered = subtractAngleInterval(uncovered, cLo, cHi, minGapRad);
+        if (uncovered.length === 0) break;
+      }
+    }
+
+    if (uncovered.length > 0) return false;
+  }
+
+  return true;
 }
 
 /**
  * Official WPBSA snooker check: player is snookered only if NO straight line reaches
- * either edge or the center of any legal ball-on.
+ * either edge or the center of ANY legal ball-on.
  */
 export function isPlayerSnookered(frame: FrameState): boolean {
   const cue = frame.balls.find((b) => b.color === 'cue');
   if (!cue || cue.potted) return false;
   const legal = getLegalTargetColors(frame);
-  const targets = frame.balls.filter((b) => !b.potted && legal.includes(b.color));
-  if (targets.length === 0) return false;
-
-  for (const t of targets) {
-    const ignore = new Set([cue.id, t.id]);
-    const dx = t.x - cue.x;
-    const dz = t.z - cue.z;
-    const dist = Math.hypot(dx, dz) || 1;
-    const px = -dz / dist;
-    const pz = dx / dist;
-    // Check center, mid-edges, and outer edges (cue center passes at up to ±0.95 * BALL_DIAMETER from target center)
-    for (const frac of [0, -0.95, -0.48, 0.48, 0.95]) {
-      const tx = t.x + px * BALL_DIAMETER * frac;
-      const tz = t.z + pz * BALL_DIAMETER * frac;
-      if (!isLineBlocked(frame.balls, cue.x, cue.z, tx, tz, ignore)) {
-        return false;
-      }
-    }
-  }
-  return true;
+  return isCueSnookeredFromBalls(frame.balls, cue, legal, 0.0015, 0.0005, 0.0004);
 }
 
 function advanceClearanceIndex(frame: FrameState): void {
