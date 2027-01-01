@@ -7,6 +7,7 @@ import {
   POCKETS,
   TABLE_HALF_LEN,
   TABLE_HALF_WID,
+  TABLE_LENGTH,
 } from './constants';
 import { applyCueStrike, clampToD, cloneBalls, hasOverlap, stepPhysics } from './physics';
 import { getLegalTargetColors, getPointsRemaining, isPlayerSnookered } from './rules';
@@ -852,6 +853,14 @@ function chooseSelbySafetyShot(
       !exact.cuePotted &&
       !exact.summary.potted.some((c) => !legalColors.includes(c))
     ) {
+      if (isAggressiveSnooker && Math.random() >= 0.95) {
+        const sign = Math.random() < 0.5 ? -1 : 1;
+        return {
+          ...item.shot,
+          aimAngle: item.shot.aimAngle + sign * (0.010 + Math.random() * 0.012),
+          power: Math.max(0.18, Math.min(0.76, item.shot.power + (Math.random() * 2 - 1) * 0.045)),
+        };
+      }
       return item.shot;
     }
   }
@@ -886,6 +895,63 @@ let lastBotIntent = '';
 
 export function getLastBotShotIntent(): string {
   return lastBotIntent;
+}
+
+const HALF_TABLE_DIST = TABLE_LENGTH * 0.5;
+const THREE_QUARTER_TABLE_DIST = TABLE_LENGTH * 0.75;
+const SELBY_LONG_STRAIGHT_COS = Math.cos((30 * Math.PI) / 180);
+
+function getProPotSuccessRate(difficulty: BotDifficulty, shotDist: number): number | null {
+  if (difficulty === 'RONNIE') {
+    if (shotDist < HALF_TABLE_DIST) return 1.0;
+    if (shotDist <= THREE_QUARTER_TABLE_DIST) return 0.95;
+    return 0.90;
+  }
+  if (difficulty === 'SELBY') {
+    if (shotDist < HALF_TABLE_DIST) return 1.0;
+    if (shotDist <= THREE_QUARTER_TABLE_DIST) return 0.90;
+    return 0.85;
+  }
+  return null;
+}
+
+/**
+ * Produces a realistic jaw-grazing legal miss (hits the intended legal ball, pots nothing,
+ * does not scratch) when Ronnie or Mark Selby rolls outside their exact pot success rate.
+ */
+function buildGuaranteedMissShot(
+  balls: BallState[],
+  verifiedShot: ShotInput,
+  legalColors: BallColorName[],
+  targetId: string | null,
+  shotDist: number
+): ShotInput {
+  const firstSign = Math.random() < 0.5 ? 1 : -1;
+  const maxSimSec = Math.min(4.2, Math.max(1.8, 1.3 + shotDist * 0.75));
+  const magnitudes = [0.012, 0.018, 0.025, 0.034, 0.045];
+
+  for (const mag of magnitudes) {
+    for (const dir of [firstSign, -firstSign]) {
+      const cand: ShotInput = {
+        ...verifiedShot,
+        aimAngle: verifiedShot.aimAngle + dir * mag,
+      };
+      const exact = runQuickRollout(balls, cand, legalColors, targetId, PHYSICS_DT, maxSimSec, true);
+      if (
+        exact.legalFirstHit &&
+        !exact.targetPotted &&
+        !exact.cuePotted &&
+        exact.summary.potted.length === 0
+      ) {
+        return cand;
+      }
+    }
+  }
+
+  return {
+    ...verifiedShot,
+    aimAngle: verifiedShot.aimAngle + firstSign * 0.024,
+  };
 }
 
 function getShotAimNoiseRad(difficulty: BotDifficulty, shotDist: number, alignment: number): number {
@@ -1118,17 +1184,20 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
   }
 
   // Refuse reckless ultra-long thin cuts on safety-conscious bots (play smart safety instead!)
+  // Mark Selby evaluates full-table shots so his exact >3/4-table 90% safety/snooker rule governs.
   const maxAllowedLongDist =
-    difficulty === 'RONNIE' ? 3.85 : difficulty === 'SELBY' ? 2.55 : difficulty === 'HARD' ? 2.95 : 2.65;
+    difficulty === 'RONNIE' || difficulty === 'SELBY' ? 3.85 : difficulty === 'HARD' ? 2.95 : 2.65;
   candidates = candidates.filter((c) => {
     const d = c.cgDist + c.tpDist;
     if (d > maxAllowedLongDist) return false;
-    if (d > 2.25 && c.alignment < (difficulty === 'RONNIE' ? 0.42 : 0.62)) return false;
+    if (difficulty !== 'SELBY' && d > 2.25 && c.alignment < (difficulty === 'RONNIE' ? 0.42 : 0.62)) {
+      return false;
+    }
     return true;
   });
 
   const maxCands =
-    difficulty === 'RONNIE' ? 12 : difficulty === 'HARD' ? 8 : difficulty === 'SELBY' ? 7 : 6;
+    difficulty === 'RONNIE' ? 12 : difficulty === 'SELBY' ? 10 : difficulty === 'HARD' ? 8 : 6;
 
   // Ronnie / Ding Junhui economy plans: prioritize dead-weight roll, gentle stun, and short screw/follow
   // over smashing the cue ball around the whole table!
@@ -1166,6 +1235,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
     potQuality: number;
     shotDist: number;
     targetColor: BallColorName;
+    targetId: string | null;
   } | null = null;
 
   for (let idx = 0; idx < Math.min(candidates.length, maxCands); idx++) {
@@ -1231,6 +1301,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
           potQuality: cand.alignment,
           shotDist,
           targetColor: cand.target.color,
+          targetId: cand.isPlant ? null : cand.target.id,
         };
       }
     }
@@ -1255,6 +1326,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
             potQuality: cand.alignment,
             shotDist,
             targetColor: cand.target.color,
+            targetId: cand.isPlant ? null : cand.target.id,
           };
           break;
         }
@@ -1263,34 +1335,53 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
     }
   }
 
-  // Tactical safety refusal: Selby & Hard refuse low-percentage long pots with dead leaves!
+  // Mark Selby: beyond 3/4 table, play safety/snooker 90% of the time unless cut angle is below 30°
   if (
     bestChoice &&
-    (difficulty === 'SELBY' || difficulty === 'HARD') &&
+    difficulty === 'SELBY' &&
+    bestChoice.shotDist > THREE_QUARTER_TABLE_DIST &&
+    bestChoice.potQuality <= SELBY_LONG_STRAIGHT_COS &&
+    Math.random() < 0.90
+  ) {
+    lastBotIntent = 'Playing safety (long angled)';
+    return chooseSelbySafetyShot(frame, cue, legalColors, true);
+  }
+
+  // Tactical safety refusal: Hard refuses low-percentage long pots with dead leaves!
+  if (
+    bestChoice &&
+    difficulty === 'HARD' &&
     redsLeft > 2 &&
     bestChoice.shotDist > 1.85 &&
-    bestChoice.posScore < (difficulty === 'SELBY' ? -1.4 : -2.2)
+    bestChoice.posScore < -2.2
   ) {
-    lastBotIntent = difficulty === 'SELBY' ? 'Playing granite safety' : 'Choosing safety over risky pot';
-    return chooseSelbySafetyShot(frame, cue, legalColors, difficulty === 'SELBY');
+    lastBotIntent = 'Choosing safety over risky pot';
+    return chooseSelbySafetyShot(frame, cue, legalColors, false);
   }
 
   if (bestChoice) {
-    const aimNoise = getShotAimNoiseRad(difficulty, bestChoice.shotDist, bestChoice.potQuality);
-    const powerNoise =
-      difficulty === 'RONNIE'
-        ? 0.004
-        : difficulty === 'SELBY'
-        ? 0.005
-        : difficulty === 'HARD'
-        ? 0.008
-        : 0.024;
-
     const colorWord = bestChoice.targetColor.charAt(0).toUpperCase() + bestChoice.targetColor.slice(1);
     lastBotIntent =
       frame.currentBreak >= 15
         ? `Break ${frame.currentBreak} · ${colorWord}`
         : `Potting ${colorWord}`;
+
+    const exactRate = getProPotSuccessRate(difficulty, bestChoice.shotDist);
+    if (exactRate !== null) {
+      if (Math.random() < exactRate) {
+        return bestChoice.shot;
+      }
+      return buildGuaranteedMissShot(
+        frame.balls,
+        bestChoice.shot,
+        legalColors,
+        bestChoice.targetId,
+        bestChoice.shotDist
+      );
+    }
+
+    const aimNoise = getShotAimNoiseRad(difficulty, bestChoice.shotDist, bestChoice.potQuality);
+    const powerNoise = difficulty === 'HARD' ? 0.008 : 0.024;
 
     return {
       ...bestChoice.shot,
