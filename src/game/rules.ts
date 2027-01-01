@@ -350,8 +350,8 @@ export function isPlayerSnookered(frame: FrameState): boolean {
     const dist = Math.hypot(dx, dz) || 1;
     const px = -dz / dist;
     const pz = dx / dist;
-    // Check center, left-edge grazing, and right-edge grazing (cue center passes at up to ±BALL_DIAMETER from target center!)
-    for (const frac of [0, -0.92, 0.92]) {
+    // Check center, mid-edges, and outer edges (cue center passes at up to ±0.95 * BALL_DIAMETER from target center)
+    for (const frac of [0, -0.95, -0.48, 0.48, 0.95]) {
       const tx = t.x + px * BALL_DIAMETER * frac;
       const tz = t.z + pz * BALL_DIAMETER * frac;
       if (!isLineBlocked(frame.balls, cue.x, cue.z, tx, tz, ignore)) {

@@ -2,6 +2,7 @@ import {
   BALL_DIAMETER,
   BALL_RADIUS,
   BAULK_X,
+  COLOR_ORDER,
   D_RADIUS,
   PHYSICS_DT,
   POCKETS,
@@ -38,6 +39,7 @@ interface RolloutResult {
   cueTravelAfterHit: number;
   targetCushions: number; // cushion bounces by the potted scoring ball (or max potted target ball)
   scoringCushions: number; // cueCushionsBeforeHit + targetCushions
+  settled: boolean; // true only when every ball has completely come to rest
 }
 
 // Physical pocket entry alignment:
@@ -200,6 +202,7 @@ function runQuickRollout(
       cueTravelAfterHit: 0,
       targetCushions: 0,
       scoringCushions: 0,
+      settled: false,
     };
   }
 
@@ -238,7 +241,12 @@ function runQuickRollout(
     },
   };
 
-  const buildResult = (cuePotted: boolean, targetPotted: boolean, legalFirstHit: boolean): RolloutResult => {
+  const buildResult = (
+    cuePotted: boolean,
+    targetPotted: boolean,
+    legalFirstHit: boolean,
+    settled = false
+  ): RolloutResult => {
     let targetCushions = 0;
     if (targetRef && targetRef.potted) {
       targetCushions = ballCushions.get(targetRef.id) ?? 0;
@@ -260,9 +268,11 @@ function runQuickRollout(
       cueTravelAfterHit,
       targetCushions,
       scoringCushions: cueCushionsBeforeHit + targetCushions,
+      settled,
     };
   };
 
+  let settled = false;
   for (let s = 0; s < maxSteps; s++) {
     stepIdx = s;
     const moving = stepPhysics(simBalls, dt, summary, callbacks);
@@ -274,20 +284,29 @@ function runQuickRollout(
       prevCueZ = cue.z;
     }
     if (earlyAbortOnBadFirstHit && summary.firstHitColor !== null && !legalColors.includes(summary.firstHitColor)) {
-      return buildResult(summary.cuePotted, false, false);
+      return buildResult(summary.cuePotted, false, false, false);
     }
     if (summary.cuePotted) {
-      return buildResult(true, false, false);
+      return buildResult(true, false, false, false);
     }
     // Wait until cue ball settles into its true positional zone (or 1.4s standard / 2.6s for Ronnie!)
     if (targetRef && targetRef.potted) {
       stepsSinceTargetPot++;
       const cueRef = simBalls.find((b) => b.color === 'cue');
       const cueSpd = cueRef && !cueRef.potted ? Math.hypot(cueRef.vx, cueRef.vz) : 0;
-      if (stepsSinceTargetPot > Math.round(1.1 / dt) && cueSpd < 0.08) break;
-      if (stepsSinceTargetPot > Math.round(2.6 / dt)) break;
+      if (stepsSinceTargetPot > Math.round(1.1 / dt) && cueSpd < 0.08) {
+        settled = !moving;
+        break;
+      }
+      if (stepsSinceTargetPot > Math.round(2.6 / dt)) {
+        settled = !moving;
+        break;
+      }
     }
-    if (!moving) break;
+    if (!moving) {
+      settled = true;
+      break;
+    }
   }
 
   const targetPotted = Boolean(
@@ -297,7 +316,7 @@ function runQuickRollout(
   );
   const legalFirstHit = summary.firstHitColor !== null && legalColors.includes(summary.firstHitColor);
 
-  return buildResult(summary.cuePotted, targetPotted, legalFirstHit);
+  return buildResult(summary.cuePotted, targetPotted, legalFirstHit, settled);
 }
 
 /**
@@ -649,112 +668,316 @@ function verifyAndRefinePot(
   return null;
 }
 
+interface EasyShotInfo {
+  hasEasyMidTable: boolean;
+  severity: number;
+  potCount: number;
+  minPotDist: number;
+  maxPotAlign: number;
+}
+
+const EASY_SMALL_ANGLE_COS = Math.cos((35 * Math.PI) / 180);
+const EASY_MID_TABLE_COS = Math.cos((42 * Math.PI) / 180);
+
+function getOpponentLegalColors(frame: FrameState, balls: BallState[]): BallColorName[] {
+  if (frame.respottedBlackMode) return ['black'];
+  if (balls.some((b) => !b.potted && b.color === 'red')) return ['red'];
+  for (const c of COLOR_ORDER) {
+    if (balls.some((b) => !b.potted && b.color === c)) return [c];
+  }
+  return [];
+}
+
+/**
+ * Strict full-snooker verification: returns true ONLY if NO straight line from the cue ball
+ * can directly strike any edge or the center of any legal ball-on.
+ * Uses 7 rays across [-0.98, +0.98] * BALL_DIAMETER with a 3 mm blocking margin so hairline peeks never pass.
+ */
+function isStrictFullSnooker(
+  balls: BallState[],
+  cue: BallState,
+  oppLegal: BallColorName[]
+): boolean {
+  const targets = balls.filter((b) => !b.potted && oppLegal.includes(b.color));
+  if (targets.length === 0) return false;
+
+  const blockDistSq = (BALL_DIAMETER - 0.003) * (BALL_DIAMETER - 0.003);
+  const rayFracs = [-0.98, -0.66, -0.33, 0, 0.33, 0.66, 0.98];
+
+  for (const t of targets) {
+    const dx = t.x - cue.x;
+    const dz = t.z - cue.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const px = -dz / dist;
+    const pz = dx / dist;
+
+    for (const frac of rayFracs) {
+      const tx = t.x + px * BALL_DIAMETER * frac;
+      const tz = t.z + pz * BALL_DIAMETER * frac;
+      const sdx = tx - cue.x;
+      const sdz = tz - cue.z;
+      const lenSq = sdx * sdx + sdz * sdz;
+      if (lenSq < 1e-8) return false;
+
+      let blocked = false;
+      for (const b of balls) {
+        if (b.potted || b.id === cue.id || b.id === t.id) continue;
+        const proj = Math.max(0, Math.min(1, ((b.x - cue.x) * sdx + (b.z - cue.z) * sdz) / lenSq));
+        if (proj <= 0.005 || proj >= 0.995) continue;
+        const ex = b.x - (cue.x + proj * sdx);
+        const ez = b.z - (cue.z + proj * sdz);
+        if (ex * ex + ez * ez < blockDistSq) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Evaluates whether a safety leave gives the opponent an easy mid-table or small-angle pot.
+ */
+function evaluateOpponentEasyShot(
+  balls: BallState[],
+  postCue: BallState,
+  oppLegal: BallColorName[]
+): EasyShotInfo {
+  const oppPots = findDirectPotCandidates(balls, postCue, oppLegal, 0.18, 0.002, false);
+  if (oppPots.length === 0) {
+    return { hasEasyMidTable: false, severity: 0, potCount: 0, minPotDist: 4.0, maxPotAlign: 0 };
+  }
+
+  const inMidTable = postCue.x > -0.75 && postCue.x < 0.85;
+  let hasEasyMidTable = false;
+  let severity = 0;
+  let minPotDist = 4.0;
+  let maxPotAlign = 0;
+
+  for (const p of oppPots) {
+    const dist = p.cgDist + p.tpDist;
+    const align = p.alignment;
+    if (dist < minPotDist) minPotDist = dist;
+    if (align > maxPotAlign) maxPotAlign = align;
+
+    const smallAngleEasy = align >= EASY_SMALL_ANGLE_COS && dist <= 2.45;
+    const midTableEasy = inMidTable && align >= EASY_MID_TABLE_COS && dist <= 2.65;
+    const closeTapIn = dist <= 1.50;
+    if (smallAngleEasy || midTableEasy || closeTapIn) {
+      hasEasyMidTable = true;
+    }
+
+    const ease =
+      Math.max(0, 3.2 - dist) * 45 +
+      Math.max(0, align - 0.55) * 260 +
+      (inMidTable ? 85 : 0) +
+      (smallAngleEasy ? 240 : 0) +
+      (midTableEasy ? 200 : 0) +
+      (closeTapIn ? 320 : 0);
+    if (ease > severity) severity = ease;
+  }
+
+  severity += Math.min(4, oppPots.length - 1) * 35;
+  return { hasEasyMidTable, severity, potCount: oppPots.length, minPotDist, maxPotAlign };
+}
+
+function applySelbyExecutionAccuracy(shot: ShotInput, isAggressiveSnooker: boolean): ShotInput {
+  if (isAggressiveSnooker && Math.random() >= 0.95) {
+    const sign = Math.random() < 0.5 ? -1 : 1;
+    return {
+      ...shot,
+      aimAngle: shot.aimAngle + sign * (0.010 + Math.random() * 0.012),
+      power: Math.max(0.18, Math.min(0.76, shot.power + (Math.random() * 2 - 1) * 0.045)),
+    };
+  }
+  return shot;
+}
+
 /**
  * Mark Selby-style ultimate defensive shot & snooker trap!
- * Simulates thin edges on legal balls, baulk returns, and cushion escapes when snookered.
- * Confirms winning safety on exact 480Hz physics so Selby never commits a sloppy safety foul!
+ * When hunting a snooker, verifies on exact 480Hz physics that NO straight line hits any legal ball-on.
+ * If a full snooker is too difficult, falls back to a tight safety that denies easy mid-table / small-angle shots.
  */
 function chooseSelbySafetyShot(
   frame: FrameState,
   cue: BallState,
   legalColors: BallColorName[],
-  isAggressiveSnooker: boolean
+  isAggressiveSnooker: boolean,
+  snookerHunt = false
 ): ShotInput {
   const targets = frame.balls.filter((b) => !b.potted && legalColors.includes(b.color));
   if (targets.length === 0) {
     return { aimAngle: 0, power: 0.35, spinX: 0, spinY: 0, elevationDeg: 0 };
   }
 
-  const dt = PHYSICS_DT * 4;
-  const oppLegal: BallColorName[] = frame.respottedBlackMode
-    ? ['black']
-    : frame.balls.some((b) => !b.potted && b.color === 'red')
-    ? ['red']
-    : legalColors;
+  const dt = PHYSICS_DT * 6;
+  interface SafetyEntry {
+    shot: ShotInput;
+    score: number;
+    isSnooker: boolean;
+    easyInfo: EasyShotInfo;
+    blockedCount: number;
+    isPot: boolean;
+  }
 
-  const scored: Array<{ shot: ShotInput; score: number }> = [];
+  const scored: SafetyEntry[] = [];
+  const seenShots = new Set<string>();
+  const verifiedChecked = new Set<string>();
+  const shotKey = (s: ShotInput) =>
+    `${s.aimAngle.toFixed(4)}:${s.power.toFixed(3)}:${s.spinY.toFixed(2)}:${s.spinX.toFixed(2)}`;
 
-  const evalCandidate = (shot: ShotInput, labelBonus = 0) => {
-    const r = runQuickRollout(frame.balls, shot, legalColors, null, dt, 3.6, true);
-    if (!r.legalFirstHit || r.cuePotted) return;
-    if (r.summary.potted.some((c) => !legalColors.includes(c))) return;
-    if (r.targetPotted) {
-      if (r.scoringCushions <= 1) {
-        scored.push({ shot, score: 180 + labelBonus });
-      }
-      return;
-    }
-
-    const postCue = r.balls.find((b) => b.color === 'cue');
-    if (!postCue || postCue.potted) return;
-
+  const scoreLeave = (
+    balls: BallState[],
+    postCue: BallState,
+    oppLegal: BallColorName[],
+    labelBonus = 0
+  ): { score: number; isSnooker: boolean; easyInfo: EasyShotInfo; blockedCount: number } => {
+    const postClearanceIdx =
+      oppLegal.length === 1 && oppLegal[0] !== 'red'
+        ? Math.max(0, COLOR_ORDER.indexOf(oppLegal[0] as Exclude<BallColorName, 'cue' | 'red'>))
+        : frame.clearanceIndex;
     const postFrame: FrameState = {
       ...frame,
-      balls: r.balls,
-      targetPhase: frame.balls.some((b) => !b.potted && b.color === 'red') ? 'RED' : frame.targetPhase,
+      balls,
+      targetPhase: balls.some((b) => !b.potted && b.color === 'red') ? 'RED' : 'COLOR_CLEARANCE',
+      clearanceIndex: postClearanceIdx,
       freeBallActive: false,
     };
 
-    const snookeredOpp = isPlayerSnookered(postFrame);
+    const isSnooker =
+      isStrictFullSnooker(balls, postCue, oppLegal) && isPlayerSnookered(postFrame);
+    const easyInfo = evaluateOpponentEasyShot(balls, postCue, oppLegal);
     let score = labelBonus;
 
     // 1. MASSIVE reward for leaving the opponent genuinely SNOOKERED!
-    if (snookeredOpp) {
-      score += 650;
+    if (isSnooker) {
+      score += 1200;
     }
 
-    // 2. Heavily penalize leaving ANY pottable ball for the opponent
-    const oppPots = findDirectPotCandidates(r.balls, postCue, oppLegal, 0.20, 0.002, false);
-    if (oppPots.length === 0) {
-      score += 180;
+    // 2. Strongly forbid easy mid-table / small-angle shots when falling back to safety
+    if (easyInfo.potCount === 0) {
+      score += 360;
     } else {
-      score -= 140 + oppPots[0].score * 95;
+      score -= 120 + easyInfo.severity * 1.15;
+      if (easyInfo.hasEasyMidTable) {
+        score -= 650;
+      }
     }
 
     // 3. Push opponent far from nearest legal ball
-    const oppTargets = r.balls.filter((b) => !b.potted && oppLegal.includes(b.color));
+    const oppTargets = balls.filter((b) => !b.potted && oppLegal.includes(b.color));
     let minTargetDist = 4.0;
     for (const t of oppTargets) {
       const d = Math.hypot(t.x - postCue.x, t.z - postCue.z);
       if (d < minTargetDist) minTargetDist = d;
     }
-    score += minTargetDist * 58;
+    score += minTargetDist * 65;
 
     // 4. Classic Selby baulk-cushion tuck & freeze reward!
     if (postCue.x < BAULK_X) {
-      score += 95;
+      score += 110;
       const distBaulkWall = postCue.x + TABLE_HALF_LEN;
-      if (distBaulkWall <= 0.30) score += 85;
-      if (distBaulkWall <= 0.14) score += 110; // tight on the baulk cushion!
-    } else if (postCue.x > -0.55 && postCue.x < 0.75 && !snookeredOpp && oppPots.length > 0) {
-      // Avoid stranding the white awkwardly in open mid-table with pots available
-      score -= 65;
+      if (distBaulkWall <= 0.30) score += 90;
+      if (distBaulkWall <= 0.14) score += 120;
+    } else if (postCue.x > -0.75 && postCue.x < 0.85 && !isSnooker && easyInfo.potCount > 0) {
+      score -= 110;
     }
 
     // 5. Partial snooker / hiding behind colours (Yellow/Green/Brown/Blue/Pink/Black)
-    for (const col of r.balls) {
+    for (const col of balls) {
       if (col.potted || col.color === 'cue' || oppLegal.includes(col.color)) continue;
       const dCol = Math.hypot(col.x - postCue.x, col.z - postCue.z);
       if (dCol < 0.34 && col.x > postCue.x - 0.02) {
         score += 55;
       }
     }
-    if (!snookeredOpp && oppTargets.length > 0) {
-      let blockedCount = 0;
+    let blockedCount = 0;
+    if (!isSnooker && oppTargets.length > 0) {
       for (const ot of oppTargets.slice(0, 6)) {
-        if (!isPathClear(r.balls, postCue.x, postCue.z, ot.x, ot.z, new Set([postCue.id, ot.id]), 0.008)) {
+        if (!isPathClear(balls, postCue.x, postCue.z, ot.x, ot.z, new Set([postCue.id, ot.id]), 0.006)) {
           blockedCount++;
         }
       }
-      score += Math.min(4, blockedCount) * 32;
+      score += Math.min(4, blockedCount) * 42;
     }
 
     // 6. Avoid finishing right next to an open corner pocket jaw (invites unlucky cue-ball in-offs)
     const nearPocket = POCKETS.some((p) => Math.hypot(postCue.x - p.x, postCue.z - p.z) < 0.22);
-    if (nearPocket) score -= 90;
+    if (nearPocket) score -= 95;
 
-    scored.push({ shot, score });
+    return { score, isSnooker, easyInfo, blockedCount };
   };
+
+  const evalCandidate = (shot: ShotInput, labelBonus = 0) => {
+    const k = shotKey(shot);
+    if (seenShots.has(k)) return;
+    seenShots.add(k);
+
+    const r = runQuickRollout(frame.balls, shot, legalColors, null, dt, 11.5, true);
+    if (!r.legalFirstHit || r.cuePotted) return;
+    if (r.summary.potted.some((c) => !legalColors.includes(c))) return;
+    if (r.targetPotted) {
+      if (!snookerHunt && r.scoringCushions <= 1) {
+        scored.push({
+          shot,
+          score: 180 + labelBonus,
+          isSnooker: false,
+          easyInfo: { hasEasyMidTable: false, severity: 0, potCount: 0, minPotDist: 4, maxPotAlign: 0 },
+          blockedCount: 0,
+          isPot: true,
+        });
+      }
+      return;
+    }
+
+    const postCue = r.balls.find((b) => b.color === 'cue');
+    if (!postCue || postCue.potted) return;
+    const oppLegal = getOpponentLegalColors(frame, r.balls);
+    const info = scoreLeave(r.balls, postCue, oppLegal, labelBonus);
+    scored.push({ shot, ...info, isSnooker: r.settled && info.isSnooker, isPot: false });
+  };
+
+  const verifyExactSnooker = (maxChecks: number): ShotInput | null => {
+    const snookerCands = scored
+      .filter((e) => !e.isPot && e.isSnooker)
+      .sort((a, b) => b.score - a.score);
+    let checks = 0;
+    for (const item of snookerCands) {
+      const k = shotKey(item.shot);
+      if (verifiedChecked.has(k)) continue;
+      verifiedChecked.add(k);
+      checks++;
+      const exact = runQuickRollout(frame.balls, item.shot, legalColors, null, PHYSICS_DT, 14.0, true);
+      if (
+        !exact.settled ||
+        !exact.legalFirstHit ||
+        exact.cuePotted ||
+        exact.summary.potted.some((c) => !legalColors.includes(c)) ||
+        (snookerHunt && exact.targetPotted)
+      ) {
+        continue;
+      }
+      const exactCue = exact.balls.find((b) => b.color === 'cue');
+      if (!exactCue || exactCue.potted) continue;
+      const exactOppLegal = getOpponentLegalColors(frame, exact.balls);
+      if (isStrictFullSnooker(exact.balls, exactCue, exactOppLegal)) {
+        return item.shot;
+      }
+      if (checks >= maxChecks) break;
+    }
+    return null;
+  };
+
+  const sortedTargets = targets
+    .map((t) => ({
+      t,
+      dist: Math.hypot(t.x - cue.x, t.z - cue.z),
+      clear: isPathClear(frame.balls, cue.x, cue.z, t.x, t.z, new Set([cue.id, t.id]), 0.001),
+    }))
+    .sort((a, b) => (a.clear === b.clear ? a.dist - b.dist : a.clear ? -1 : 1));
+  const reachable = sortedTargets.filter((x) => x.clear).slice(0, isAggressiveSnooker ? 6 : 4);
 
   // A. Opening break: textbook thin-pack return to baulk!
   if (frame.shotCount === 0) {
@@ -774,16 +997,7 @@ function chooseSelbySafetyShot(
       }
     }
   } else {
-    // B. Direct thin-edge safety & deliberate snooker traps
-    const sortedTargets = targets
-      .map((t) => ({
-        t,
-        dist: Math.hypot(t.x - cue.x, t.z - cue.z),
-        clear: isPathClear(frame.balls, cue.x, cue.z, t.x, t.z, new Set([cue.id, t.id]), 0.001),
-      }))
-      .sort((a, b) => (a.clear === b.clear ? a.dist - b.dist : a.clear ? -1 : 1));
-
-    const reachable = sortedTargets.filter((x) => x.clear).slice(0, isAggressiveSnooker ? 6 : 4);
+    // B. Pass 1: Direct thin-edge safety & deliberate snooker traps
     for (const { t, dist } of reachable) {
       const baseAng = Math.atan2(t.z - cue.z, t.x - cue.x);
       const maxEdgeAngle = Math.asin(Math.min(0.96, (BALL_DIAMETER * 0.90) / Math.max(BALL_DIAMETER, dist)));
@@ -844,25 +1058,147 @@ function chooseSelbySafetyShot(
     }
   }
 
-  // Confirm top safety candidate on exact 480Hz physics (no sloppy accidental fouls!)
-  scored.sort((a, b) => b.score - a.score);
-  for (const item of scored.slice(0, 5)) {
-    const exact = runQuickRollout(frame.balls, item.shot, legalColors, null, PHYSICS_DT, 3.8, true);
-    if (
-      exact.legalFirstHit &&
-      !exact.cuePotted &&
-      !exact.summary.potted.some((c) => !legalColors.includes(c))
-    ) {
-      if (isAggressiveSnooker && Math.random() >= 0.95) {
-        const sign = Math.random() < 0.5 ? -1 : 1;
-        return {
-          ...item.shot,
-          aimAngle: item.shot.aimAngle + sign * (0.010 + Math.random() * 0.012),
-          power: Math.max(0.18, Math.min(0.76, item.shot.power + (Math.random() * 2 - 1) * 0.045)),
-        };
+  // Pass 1 exact 480Hz verification for a TRUE full snooker (Mark Selby)
+  if (isAggressiveSnooker && frame.shotCount > 0) {
+    const pass1Snooker = verifyExactSnooker(12);
+    if (pass1Snooker) {
+      lastBotIntent = 'Snooker laid!';
+      return applySelbyExecutionAccuracy(pass1Snooker, true);
+    }
+
+    // Pass 2: Expanded refinement if no full snooker was verified yet (when hunting) or no tight safety exists
+    const hasTightSafety = scored.some((e) => !e.isPot && !e.easyInfo.hasEasyMidTable);
+    if (snookerHunt || !hasTightSafety) {
+      // 2a. Local refinement around top near-snooker / blocked candidates
+      const seeds = [...scored]
+        .filter((e) => !e.isPot && (e.isSnooker || e.blockedCount > 0 || e.score > 200))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 4);
+      for (const seed of seeds) {
+        for (const dAng of [-0.022, -0.011, 0, 0.011, 0.022]) {
+          for (const dPwr of [-0.06, -0.03, 0, 0.03, 0.06]) {
+            if (dAng === 0 && dPwr === 0) continue;
+            evalCandidate({
+              ...seed.shot,
+              aimAngle: seed.shot.aimAngle + dAng,
+              power: Math.max(0.18, Math.min(0.72, seed.shot.power + dPwr)),
+            });
+          }
+        }
       }
+
+      // 2b. Broader thin-edge + varied speed sweep to find a snooker or deny easy mid-table shots
+      for (const { t, dist } of reachable) {
+        const baseAng = Math.atan2(t.z - cue.z, t.x - cue.x);
+        const maxEdgeAngle = Math.asin(Math.min(0.97, (BALL_DIAMETER * 0.94) / Math.max(BALL_DIAMETER, dist)));
+        for (const frac of [-0.94, -0.82, -0.68, -0.45, 0.45, 0.68, 0.82, 0.94]) {
+          for (const pwr of [0.18, 0.26, 0.34, 0.44, 0.54, 0.64]) {
+            evalCandidate({
+              aimAngle: baseAng + frac * maxEdgeAngle,
+              power: pwr,
+              spinX: 0,
+              spinY: Math.abs(frac) <= 0.68 ? -0.32 : 0.08,
+              elevationDeg: 0,
+            });
+          }
+        }
+      }
+
+      const pass2Snooker = verifyExactSnooker(16);
+      if (pass2Snooker) {
+        lastBotIntent = 'Snooker laid!';
+        return applySelbyExecutionAccuracy(pass2Snooker, true);
+      }
+    }
+  }
+
+  // Fallback: Tough safety verified on exact 480Hz physics (NO easy mid-table small-angle shots!)
+  if (isAggressiveSnooker) {
+    lastBotIntent = 'Playing tight safety';
+  }
+
+  scored.sort((a, b) => {
+    if (a.easyInfo.hasEasyMidTable !== b.easyInfo.hasEasyMidTable) {
+      return a.easyInfo.hasEasyMidTable ? 1 : -1;
+    }
+    return b.score - a.score;
+  });
+
+  let bestExactTight: { shot: ShotInput; score: number } | null = null;
+  let bestExactAny: { shot: ShotInput; severity: number; score: number } | null = null;
+
+  const verifyLimit = isAggressiveSnooker ? 14 : 6;
+  let exactChecks = 0;
+  for (const item of scored) {
+    const k = shotKey(item.shot);
+    if (verifiedChecked.has(k) && !item.isPot) continue;
+    exactChecks++;
+
+    const exact = runQuickRollout(frame.balls, item.shot, legalColors, null, PHYSICS_DT, 14.0, true);
+    if (
+      !exact.legalFirstHit ||
+      exact.cuePotted ||
+      exact.summary.potted.some((c) => !legalColors.includes(c)) ||
+      (snookerHunt && exact.targetPotted)
+    ) {
+      if (exactChecks >= verifyLimit) break;
+      continue;
+    }
+
+    if (item.isPot && !snookerHunt) {
+      if (!isAggressiveSnooker) return item.shot;
+      if (!bestExactTight || item.score > bestExactTight.score) {
+        bestExactTight = { shot: item.shot, score: item.score };
+      }
+      if (exactChecks >= verifyLimit) break;
+      continue;
+    }
+
+    const exactCue = exact.balls.find((b) => b.color === 'cue');
+    if (!exactCue || exactCue.potted) {
+      if (exactChecks >= verifyLimit) break;
+      continue;
+    }
+
+    const exactOppLegal = getOpponentLegalColors(frame, exact.balls);
+    const exactLeave = scoreLeave(exact.balls, exactCue, exactOppLegal);
+
+    // If a true full snooker turns up unexpectedly during safety verification, take it immediately!
+    if (isAggressiveSnooker && exact.settled && exactLeave.isSnooker) {
+      lastBotIntent = 'Snooker laid!';
+      return applySelbyExecutionAccuracy(item.shot, true);
+    }
+
+    if (!isAggressiveSnooker) {
       return item.shot;
     }
+
+    if (!exactLeave.easyInfo.hasEasyMidTable) {
+      if (!bestExactTight || exactLeave.score > bestExactTight.score) {
+        bestExactTight = { shot: item.shot, score: exactLeave.score };
+      }
+    }
+    if (
+      !bestExactAny ||
+      exactLeave.easyInfo.severity < bestExactAny.severity - 10 ||
+      (Math.abs(exactLeave.easyInfo.severity - bestExactAny.severity) <= 10 &&
+        exactLeave.score > bestExactAny.score)
+    ) {
+      bestExactAny = {
+        shot: item.shot,
+        severity: exactLeave.easyInfo.severity,
+        score: exactLeave.score,
+      };
+    }
+
+    if (exactChecks >= verifyLimit) break;
+  }
+
+  if (bestExactTight) {
+    return applySelbyExecutionAccuracy(bestExactTight.shot, isAggressiveSnooker);
+  }
+  if (bestExactAny) {
+    return applySelbyExecutionAccuracy(bestExactAny.shot, isAggressiveSnooker);
   }
 
   // Last-resort legal contact attempt
@@ -1154,7 +1490,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
         ? Math.ceil((oppScore - myScore - ptsLeft) / 4)
         : 0;
     if (selbySnookersNeeded >= 1) {
-      return chooseSelbySafetyShot(frame, cue, legalColors, true);
+      return chooseSelbySafetyShot(frame, cue, legalColors, true, true);
     }
   }
 
@@ -1393,7 +1729,7 @@ export function chooseBotShot(frame: FrameState, difficulty: BotDifficulty): Sho
   // --- No clean pot available: Defensive / Snooker Shot ---
   lastBotIntent = difficulty === 'SELBY' ? 'Hunting a snooker' : 'Playing tactical safety';
   if (difficulty === 'SELBY') {
-    return chooseSelbySafetyShot(frame, cue, legalColors, true);
+    return chooseSelbySafetyShot(frame, cue, legalColors, true, true);
   }
   return chooseSelbySafetyShot(frame, cue, legalColors, false);
 }
