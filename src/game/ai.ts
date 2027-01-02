@@ -4,8 +4,13 @@ import {
   BAULK_X,
   COLOR_ORDER,
   D_RADIUS,
+  GRAVITY,
+  MAX_SHOT_SPEED,
+  MIN_SHOT_SPEED,
+  MU_ROLL,
   PHYSICS_DT,
   POCKETS,
+  POWER_CURVE_EXP,
   SLEEP_SPEED,
   TABLE_HALF_LEN,
   TABLE_HALF_WID,
@@ -708,10 +713,10 @@ interface EasyShotInfo {
   maxPotAlign: number;
 }
 
-const EASY_STRAIGHT_LONG_COS = Math.cos((20 * Math.PI) / 180);
-const EASY_SMALL_ANGLE_COS = Math.cos((35 * Math.PI) / 180);
-const EASY_MID_TABLE_COS = Math.cos((42 * Math.PI) / 180);
-const EASY_HANGER_COS = Math.cos((55 * Math.PI) / 180);
+const EASY_STRAIGHT_LONG_COS = Math.cos((25 * Math.PI) / 180);
+const EASY_SMALL_ANGLE_COS = Math.cos((40 * Math.PI) / 180);
+const EASY_MID_TABLE_COS = Math.cos((55 * Math.PI) / 180);
+const EASY_HANGER_COS = Math.cos((62 * Math.PI) / 180);
 
 function getOpponentLegalColors(frame: FrameState, balls: BallState[]): BallColorName[] {
   if (frame.respottedBlackMode) return ['black'];
@@ -760,12 +765,12 @@ function evaluateOpponentEasyShot(
     if (align > maxPotAlign) maxPotAlign = align;
 
     const isPlant = Boolean(p.isPlant);
-    const smallAngleEasy = !isPlant && align >= EASY_SMALL_ANGLE_COS && dist <= 2.45;
-    const straightLongEasy = !isPlant && align >= EASY_STRAIGHT_LONG_COS && dist <= 3.60;
-    const midTableEasy = !isPlant && inMidTable && align >= EASY_MID_TABLE_COS && dist <= 2.65;
-    const closeTapIn = !isPlant && dist <= 1.50;
-    const hangerEasy = !isPlant && p.tpDist <= 0.30 && align >= EASY_HANGER_COS;
-    const plantEasy = isPlant && align >= 0.55 && dist <= 2.40;
+    const smallAngleEasy = !isPlant && align >= EASY_SMALL_ANGLE_COS && dist <= 2.85;
+    const straightLongEasy = !isPlant && align >= EASY_STRAIGHT_LONG_COS && dist <= 3.80;
+    const midTableEasy = !isPlant && inMidTable && align >= EASY_MID_TABLE_COS && dist <= 2.90;
+    const closeTapIn = !isPlant && dist <= 1.85;
+    const hangerEasy = !isPlant && p.tpDist <= 0.35 && align >= EASY_HANGER_COS;
+    const plantEasy = isPlant && align >= 0.45 && dist <= 2.80;
 
     if (smallAngleEasy || straightLongEasy || midTableEasy || closeTapIn || hangerEasy || plantEasy) {
       hasEasyMidTable = true;
@@ -817,15 +822,53 @@ function evaluateOpponentEasyShot(
   };
 }
 
-function applySelbyExecutionAccuracy(shot: ShotInput, isAggressiveSnooker: boolean): ShotInput {
-  if (isAggressiveSnooker && Math.random() >= 0.95) {
-    const sign = Math.random() < 0.5 ? -1 : 1;
-    return {
-      ...shot,
-      aimAngle: shot.aimAngle + sign * (0.010 + Math.random() * 0.012),
-      power: Math.max(0.18, Math.min(0.76, shot.power + (Math.random() * 2 - 1) * 0.045)),
-    };
+function rollDistToPower(totalDistMeters: number): number {
+  const speed = Math.sqrt(2 * MU_ROLL * GRAVITY * Math.max(0.05, totalDistMeters));
+  const norm = (speed - MIN_SHOT_SPEED) / (MAX_SHOT_SPEED - MIN_SHOT_SPEED);
+  if (norm <= 0) return 0.05;
+  return Math.max(0.05, Math.min(0.76, Math.pow(norm, 1 / POWER_CURVE_EXP)));
+}
+
+function getSafetyPowers(distToTarget: number, edgeFrac: number, isAggressive: boolean): number[] {
+  const absFrac = Math.abs(edgeFrac);
+  // Thin edges preserve ~75-90% of cue speed; thicker hits transfer energy into the object ball
+  const extraDists = isAggressive
+    ? absFrac >= 0.72
+      ? [0.22, 0.90, 2.2, 4.8, 8.2, 13.0]
+      : absFrac <= 0.35
+      ? [0.80, 2.2, 4.8, 9.2, 14.0]
+      : [0.45, 1.4, 3.2, 6.5, 11.5]
+    : absFrac >= 0.72
+    ? [0.45, 1.4, 3.2, 6.2]
+    : [0.95, 2.6, 5.6];
+
+  const out: number[] = [];
+  for (const extra of extraDists) {
+    const p = rollDistToPower(distToTarget + extra);
+    if (!out.some((prev) => Math.abs(prev - p) < 0.014)) {
+      out.push(Number(p.toFixed(3)));
+    }
   }
+  return out;
+}
+
+function isEdgeReachable(balls: BallState[], cue: BallState, target: BallState): boolean {
+  const dx = target.x - cue.x;
+  const dz = target.z - cue.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const px = -dz / dist;
+  const pz = dx / dist;
+  const ignore = new Set([cue.id, target.id]);
+  for (const frac of [0, -0.55, 0.55, -0.88, 0.88]) {
+    if (isPathClear(balls, cue.x, cue.z, target.x + px * BALL_DIAMETER * frac, target.z + pz * BALL_DIAMETER * frac, ignore, 0.0005)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function applySelbyExecutionAccuracy(shot: ShotInput, _isAggressiveSnooker: boolean): ShotInput {
+  // Mark Selby is the ultimate defense bot: execute 480Hz-verified snookers and tight safeties cleanly with zero random slip.
   return shot;
 }
 
@@ -900,13 +943,13 @@ function chooseSelbySafetyShot(
       score += 1200;
     }
 
-    // 2. Strongly forbid easy mid-table / small-angle shots when falling back to safety
+    // 2. Strongly forbid ANY pottable shot — especially easy mid-table / small-angle shots — across ALL legal object balls
     if (easyInfo.potCount === 0) {
-      score += 360;
+      score += 600;
     } else {
-      score -= 120 + easyInfo.severity * 1.15;
+      score -= 240 + easyInfo.potCount * 90 + easyInfo.severity * 1.15;
       if (easyInfo.hasEasyMidTable) {
-        score -= 650;
+        score -= 750;
       }
     }
 
@@ -1023,15 +1066,40 @@ function chooseSelbySafetyShot(
     return null;
   };
 
+  const evalCushionKicks = (targetList: BallState[], includeSoft = true) => {
+    const railSamples: Array<{ x: number; z: number; nx: number; nz: number }> = [
+      { x: 0, z: -TABLE_HALF_WID + BALL_RADIUS, nx: 0, nz: 1 },
+      { x: 0, z: TABLE_HALF_WID - BALL_RADIUS, nx: 0, nz: -1 },
+      { x: -TABLE_HALF_LEN + BALL_RADIUS, z: 0, nx: 1, nz: 0 },
+      { x: TABLE_HALF_LEN - BALL_RADIUS, z: 0, nx: -1, nz: 0 },
+    ];
+    for (const t of targetList) {
+      for (const rail of railSamples) {
+        const mx = rail.nx !== 0 ? 2 * rail.x - t.x : t.x;
+        const mz = rail.nz !== 0 ? 2 * rail.z - t.z : t.z;
+        const aim = Math.atan2(mz - cue.z, mx - cue.x);
+        const kickDist = Math.hypot(mx - cue.x, mz - cue.z);
+        const pList = includeSoft
+          ? [rollDistToPower(kickDist + 0.9), rollDistToPower(kickDist + 2.8)]
+          : [Math.min(0.68, rollDistToPower(kickDist + 2.2))];
+        for (const pwr of pList) {
+          for (const delta of [-0.025, 0, 0.025]) {
+            evalCandidate({ aimAngle: aim + delta, power: pwr, spinX: 0, spinY: 0, elevationDeg: 0 });
+          }
+        }
+      }
+    }
+  };
+
   const sortedTargets = targets
     .map((t) => ({
       t,
       dist: Math.hypot(t.x - cue.x, t.z - cue.z),
-      clear: isPathClear(frame.balls, cue.x, cue.z, t.x, t.z, new Set([cue.id, t.id]), 0.001),
+      clear: isEdgeReachable(frame.balls, cue, t),
     }))
     .sort((a, b) => (a.clear === b.clear ? a.dist - b.dist : a.clear ? -1 : 1));
   const clearTargets = sortedTargets.filter((x) => x.clear);
-  const maxReachable = isAggressiveSnooker ? 6 : 5;
+  const maxReachable = isAggressiveSnooker ? 8 : 5;
   const reachableIds = new Set<string>();
   const reachable: typeof clearTargets = [];
   const pushTarget = (item: (typeof clearTargets)[number], cap = maxReachable) => {
@@ -1040,7 +1108,7 @@ function chooseSelbySafetyShot(
     reachable.push(item);
   };
   // Diverse mix of closest, baulk-end, and widest/furthest reds so safety works across ALL reds
-  for (const item of clearTargets.slice(0, 3)) pushTarget(item);
+  for (const item of clearTargets.slice(0, isAggressiveSnooker ? 4 : 3)) pushTarget(item);
   for (const item of [...clearTargets].sort((a, b) => a.t.x - b.t.x).slice(0, 2)) pushTarget(item);
   for (const item of [...clearTargets].sort((a, b) => Math.abs(b.t.z) - Math.abs(a.t.z)).slice(0, 2)) {
     pushTarget(item);
@@ -1065,48 +1133,31 @@ function chooseSelbySafetyShot(
       }
     }
   } else {
-    // B. Pass 1: Direct thin-edge safety & deliberate snooker traps
+    // B. Pass 1: Direct thin-to-full safety & snooker sweep with physics-derived touch-to-firm speeds
     for (const { t, dist } of reachable) {
       const baseAng = Math.atan2(t.z - cue.z, t.x - cue.x);
-      const maxEdgeAngle = Math.asin(Math.min(0.96, (BALL_DIAMETER * 0.90) / Math.max(BALL_DIAMETER, dist)));
+      const maxEdgeAngle = Math.asin(Math.min(0.97, (BALL_DIAMETER * 0.94) / Math.max(BALL_DIAMETER, dist)));
       const edgeFracs = isAggressiveSnooker
-        ? [-0.90, -0.70, -0.45, 0, 0.45, 0.70, 0.90]
+        ? [-0.93, -0.76, -0.52, 0, 0.52, 0.76, 0.93]
         : [-0.84, -0.58, 0, 0.58, 0.84];
-      const powers = isAggressiveSnooker ? [0.20, 0.32, 0.46, 0.60] : [0.24, 0.36, 0.50, 0.62];
 
       for (const frac of edgeFracs) {
+        const powers = getSafetyPowers(dist, frac, isAggressiveSnooker);
         for (const pwr of powers) {
           evalCandidate({
             aimAngle: baseAng + frac * maxEdgeAngle,
             power: pwr,
             spinX: 0,
-            spinY: frac === 0 ? -0.35 : Math.abs(frac) <= 0.50 ? -0.22 : 0.12,
+            spinY: frac === 0 ? -0.35 : Math.abs(frac) <= 0.55 ? -0.18 : 0.10,
             elevationDeg: 0,
           });
         }
       }
     }
 
-    // C. Cushion-first escape & snooker-safe kick solver when snookered
+    // C. Cushion-first escape & snooker-safe kick solver when snookered or no legal hit found
     if (scored.length === 0 || reachable.length === 0) {
-      const railSamples: Array<{ x: number; z: number; nx: number; nz: number }> = [
-        { x: 0, z: -TABLE_HALF_WID + BALL_RADIUS, nx: 0, nz: 1 },
-        { x: 0, z: TABLE_HALF_WID - BALL_RADIUS, nx: 0, nz: -1 },
-        { x: -TABLE_HALF_LEN + BALL_RADIUS, z: 0, nx: 1, nz: 0 },
-        { x: TABLE_HALF_LEN - BALL_RADIUS, z: 0, nx: -1, nz: 0 },
-      ];
-      for (const t of sortedTargets.slice(0, 4).map((x) => x.t)) {
-        for (const rail of railSamples) {
-          const mx = rail.nx !== 0 ? 2 * rail.x - t.x : t.x;
-          const mz = rail.nz !== 0 ? 2 * rail.z - t.z : t.z;
-          const aim = Math.atan2(mz - cue.z, mx - cue.x);
-          const kickDist = Math.hypot(mx - cue.x, mz - cue.z);
-          const basePwr = Math.min(0.68, Math.max(0.28, 0.24 + kickDist * 0.11));
-          for (const delta of [-0.03, 0, 0.03]) {
-            evalCandidate({ aimAngle: aim + delta, power: basePwr, spinX: 0, spinY: 0, elevationDeg: 0 });
-          }
-        }
-      }
+      evalCushionKicks(sortedTargets.slice(0, 4).map((x) => x.t), isAggressiveSnooker);
 
       if (scored.length === 0 && sortedTargets.length > 0) {
         const t = sortedTargets[0].t;
@@ -1128,54 +1179,75 @@ function chooseSelbySafetyShot(
 
   // Pass 1 exact 480Hz verification for a TRUE full snooker (Mark Selby)
   if (isAggressiveSnooker && frame.shotCount > 0) {
-    const pass1Snooker = verifyExactSnooker(8);
+    const pass1Snooker = verifyExactSnooker(12);
     if (pass1Snooker) {
       lastBotIntent = 'Snooker laid!';
       return applySelbyExecutionAccuracy(pass1Snooker, true);
     }
 
-    // Pass 2: Expanded refinement if no full snooker was verified yet (when hunting) or no tight/no-pot safety exists
-    const hasTightSafety = scored.some((e) => !e.isPot && !e.easyInfo.hasEasyMidTable);
-    if (snookerHunt || !hasTightSafety) {
-      // 2a. Local refinement around top 3 near-snooker / blocked / lowest-pot candidates
+    // Pass 2: Always search harder if no full snooker was verified yet (unless a non-hunt already found zero-pot)
+    const hasNoPotSafety = scored.some((e) => !e.isPot && e.easyInfo.potCount === 0);
+    if (snookerHunt || !hasNoPotSafety) {
+      // 2a. Fine local angle/power tuning around top 4 lowest-pot / near-snooker seeds
       const seeds = [...scored]
-        .filter((e) => !e.isPot && (e.isSnooker || e.blockedCount > 0 || e.easyInfo.easyPotCount === 0))
+        .filter((e) => !e.isPot)
         .sort((a, b) => {
+          if (a.isSnooker !== b.isSnooker) return a.isSnooker ? -1 : 1;
+          if (a.easyInfo.potCount !== b.easyInfo.potCount) return a.easyInfo.potCount - b.easyInfo.potCount;
           if (a.easyInfo.easyPotCount !== b.easyInfo.easyPotCount) {
             return a.easyInfo.easyPotCount - b.easyInfo.easyPotCount;
           }
           return b.score - a.score;
         })
-        .slice(0, 3);
+        .slice(0, 4);
+
       for (const seed of seeds) {
-        for (const dAng of [-0.018, 0, 0.018]) {
-          for (const dPwr of [-0.05, 0, 0.05]) {
+        for (const dAng of [-0.024, -0.012, 0, 0.012, 0.024]) {
+          for (const dPwr of [-0.04, -0.02, 0, 0.02, 0.04]) {
             if (dAng === 0 && dPwr === 0) continue;
             evalCandidate({
               ...seed.shot,
               aimAngle: seed.shot.aimAngle + dAng,
-              power: Math.max(0.18, Math.min(0.70, seed.shot.power + dPwr)),
+              power: Math.max(0.05, Math.min(0.76, seed.shot.power + dPwr)),
             });
           }
         }
       }
 
-      // 2b. Check 2 extra diverse reds + alternate thin-edge/speed sweep if no tight safety yet
-      const before2b = reachable.length;
-      for (const item of clearTargets) pushTarget(item, 8);
-      const midSeeds = scored.some((e) => !e.isPot && e.isSnooker);
-      if (!midSeeds) {
-        const targets2b = hasTightSafety && before2b >= 6 ? reachable.slice(0, 5) : reachable;
-        for (const { t, dist } of targets2b) {
+      // 2b. Running/check side English + deep stun/follow variations to tuck behind colours or clusters
+      for (const seed of seeds) {
+        const variants: Array<{ spinX: number; spinY: number }> = [
+          { spinX: -0.62, spinY: 0.12 },
+          { spinX: 0.62, spinY: 0.12 },
+          { spinX: 0, spinY: -0.68 },
+          { spinX: 0, spinY: 0.58 },
+        ];
+        for (const v of variants) {
+          for (const dPwr of [-0.025, 0, 0.025]) {
+            evalCandidate({
+              ...seed.shot,
+              spinX: v.spinX,
+              spinY: v.spinY,
+              power: Math.max(0.05, Math.min(0.76, seed.shot.power + dPwr)),
+            });
+          }
+        }
+      }
+
+      // 2c. If still no snooker AND no zero-pot safety, sweep remaining reachable legal balls (up to all 15 reds)
+      if (!scored.some((e) => !e.isPot && (e.isSnooker || e.easyInfo.potCount === 0))) {
+        const extraTargets = clearTargets.filter((item) => !reachableIds.has(item.t.id));
+        for (const { t, dist } of extraTargets) {
           const baseAng = Math.atan2(t.z - cue.z, t.x - cue.x);
           const maxEdgeAngle = Math.asin(Math.min(0.97, (BALL_DIAMETER * 0.94) / Math.max(BALL_DIAMETER, dist)));
-          for (const frac of [-0.94, -0.80, -0.58, 0.58, 0.80, 0.94]) {
-            for (const pwr of [0.20, 0.32, 0.44, 0.58]) {
+          for (const frac of [-0.92, -0.68, 0, 0.68, 0.92]) {
+            const powers = getSafetyPowers(dist, frac, false);
+            for (const pwr of powers) {
               evalCandidate({
                 aimAngle: baseAng + frac * maxEdgeAngle,
                 power: pwr,
                 spinX: 0,
-                spinY: Math.abs(frac) <= 0.60 ? -0.34 : 0.08,
+                spinY: frac === 0 ? -0.35 : 0.10,
                 elevationDeg: 0,
               });
             }
@@ -1183,7 +1255,12 @@ function chooseSelbySafetyShot(
         }
       }
 
-      const pass2Snooker = verifyExactSnooker(10);
+      // 2d. One-cushion safety/snooker kicks when direct hits still haven't produced a full snooker or zero-pot leave
+      if (!scored.some((e) => !e.isPot && (e.isSnooker || e.easyInfo.potCount === 0))) {
+        evalCushionKicks(sortedTargets.slice(0, 4).map((x) => x.t), true);
+      }
+
+      const pass2Snooker = verifyExactSnooker(16);
       if (pass2Snooker) {
         lastBotIntent = 'Snooker laid!';
         return applySelbyExecutionAccuracy(pass2Snooker, true);
@@ -1199,12 +1276,12 @@ function chooseSelbySafetyShot(
         .slice(0, 2);
       for (const seed of seeds) {
         for (const dAng of [-0.018, 0, 0.018]) {
-          for (const dPwr of [-0.05, 0, 0.05]) {
+          for (const dPwr of [-0.03, 0, 0.03]) {
             if (dAng === 0 && dPwr === 0) continue;
             evalCandidate({
               ...seed.shot,
               aimAngle: seed.shot.aimAngle + dAng,
-              power: Math.max(0.18, Math.min(0.70, seed.shot.power + dPwr)),
+              power: Math.max(0.05, Math.min(0.72, seed.shot.power + dPwr)),
             });
           }
         }
@@ -1212,27 +1289,36 @@ function chooseSelbySafetyShot(
     }
   }
 
-  // Fallback: Tough safety verified on exact 480Hz settled positions of ALL balls (no easy shot on ANY red/legal ball!)
+  // Fallback: Tough safety verified on exact 480Hz settled positions of ALL balls (zero-pot first, then zero-easy!)
   if (isAggressiveSnooker) {
     lastBotIntent = 'Playing tight safety';
   }
 
   scored.sort((a, b) => {
     if (a.isSnooker !== b.isSnooker) return a.isSnooker ? -1 : 1;
-    if (a.easyInfo.hasEasyMidTable !== b.easyInfo.hasEasyMidTable) {
-      return a.easyInfo.hasEasyMidTable ? 1 : -1;
-    }
     const aNoPots = a.easyInfo.potCount === 0;
     const bNoPots = b.easyInfo.potCount === 0;
     if (aNoPots !== bNoPots) return aNoPots ? -1 : 1;
+    if (a.easyInfo.hasEasyMidTable !== b.easyInfo.hasEasyMidTable) {
+      return a.easyInfo.hasEasyMidTable ? 1 : -1;
+    }
     if (a.easyInfo.easyPotCount !== b.easyInfo.easyPotCount) {
       return a.easyInfo.easyPotCount - b.easyInfo.easyPotCount;
+    }
+    if (a.easyInfo.potCount !== b.easyInfo.potCount) {
+      return a.easyInfo.potCount - b.easyInfo.potCount;
+    }
+    if (Math.abs(a.easyInfo.maxPotAlign - b.easyInfo.maxPotAlign) > 0.05) {
+      return a.easyInfo.maxPotAlign - b.easyInfo.maxPotAlign;
+    }
+    if (Math.abs(a.easyInfo.minPotDist - b.easyInfo.minPotDist) > 0.20) {
+      return b.easyInfo.minPotDist - a.easyInfo.minPotDist;
     }
     return b.score - a.score;
   });
 
   let bestExactNoPots: { shot: ShotInput; score: number } | null = null;
-  let bestExactTight: { shot: ShotInput; potCount: number; score: number } | null = null;
+  let bestExactTight: { shot: ShotInput; potCount: number; maxAlign: number; minDist: number; score: number } | null = null;
   let bestExactAny: {
     shot: ShotInput;
     easyPotCount: number;
@@ -1242,10 +1328,26 @@ function chooseSelbySafetyShot(
   } | null = null;
   let bestUnsettledFallback: { shot: ShotInput; score: number } | null = null;
 
-  const verifyLimit = isAggressiveSnooker ? 10 : 6;
+  const verifyLimit = isAggressiveSnooker ? 22 : 6;
+  const bucketSeen = new Set<string>();
+  const diverseQueue: typeof scored = [];
+  const overflowQueue: typeof scored = [];
+  for (const item of scored) {
+    const k = shotKey(item.shot);
+    if (verifiedChecked.has(k) && !item.isPot) continue;
+    const bucket = `${Math.round(item.shot.aimAngle / 0.045)}:${Math.round(item.shot.power / 0.06)}`;
+    if (!bucketSeen.has(bucket)) {
+      bucketSeen.add(bucket);
+      diverseQueue.push(item);
+    } else {
+      overflowQueue.push(item);
+    }
+  }
+  const verifyQueue = diverseQueue.concat(overflowQueue);
+
   let exactChecks = 0;
   let exactNoPotHits = 0;
-  for (const item of scored) {
+  for (const item of verifyQueue) {
     const k = shotKey(item.shot);
     if (verifiedChecked.has(k) && !item.isPot) continue;
     exactChecks++;
@@ -1300,17 +1402,21 @@ function chooseSelbySafetyShot(
       if (!bestExactNoPots || exactLeave.score > bestExactNoPots.score) {
         bestExactNoPots = { shot: item.shot, score: exactLeave.score };
       }
-      if (exactNoPotHits >= 2) break;
+      if (exactNoPotHits >= 4) break;
     } else if (!exactLeave.easyInfo.hasEasyMidTable) {
       if (
         !bestExactTight ||
         exactLeave.easyInfo.potCount < bestExactTight.potCount ||
         (exactLeave.easyInfo.potCount === bestExactTight.potCount &&
-          exactLeave.score > bestExactTight.score)
+          (exactLeave.easyInfo.maxPotAlign < bestExactTight.maxAlign - 0.04 ||
+            (Math.abs(exactLeave.easyInfo.maxPotAlign - bestExactTight.maxAlign) <= 0.04 &&
+              exactLeave.score > bestExactTight.score)))
       ) {
         bestExactTight = {
           shot: item.shot,
           potCount: exactLeave.easyInfo.potCount,
+          maxAlign: exactLeave.easyInfo.maxPotAlign,
+          minDist: exactLeave.easyInfo.minPotDist,
           score: exactLeave.score,
         };
       }
@@ -1338,6 +1444,7 @@ function chooseSelbySafetyShot(
   }
 
   if (bestExactNoPots) {
+    if (isAggressiveSnooker) lastBotIntent = 'Lockdown safety (no pot)';
     return applySelbyExecutionAccuracy(bestExactNoPots.shot, isAggressiveSnooker);
   }
   if (bestExactTight) {
@@ -1356,7 +1463,7 @@ function chooseSelbySafetyShot(
     .sort((a, b) => a.d - b.d)[0];
   return {
     aimAngle: Math.atan2(fallback.t.z - cue.z, fallback.t.x - cue.x),
-    power: Math.min(0.46, Math.max(0.24, 0.22 + fallback.d * 0.09)),
+    power: rollDistToPower(fallback.d + 0.8),
     spinX: 0,
     spinY: 0,
     elevationDeg: 0,
